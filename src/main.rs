@@ -4,14 +4,18 @@ use log::{Level, LevelFilter, Metadata, Record};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::File;
-use std::io::{BufWriter, IsTerminal, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 use text_splitter::TextSplitter;
 use uuid::Uuid;
 
 mod histogram;
+#[cfg(feature = "mobileclip2")]
+#[path = "image_cli.rs"]
+mod image_cli;
+#[cfg(not(feature = "mobileclip2"))]
+#[path = "image_cli_disabled.rs"]
+mod image_cli;
 
 use witchcraft::DB;
 
@@ -155,127 +159,6 @@ fn print_saliency(embedder: &witchcraft::Embedder, text: &str) -> Result<()> {
             span.token,
             text_span
         );
-    }
-    Ok(())
-}
-
-#[cfg(feature = "mobileclip2")]
-fn print_embedding(embedding: &candle_core::Tensor) -> Result<()> {
-    let embedding = embedding
-        .squeeze(0)?
-        .to_device(&candle_core::Device::Cpu)?;
-    let (tokens, _) = embedding.dims2()?;
-    if tokens == 1 {
-        println!("{}", serde_json::to_string(&embedding.squeeze(0)?.to_vec1::<f32>()?)?);
-    } else {
-        println!("{}", serde_json::to_string(&embedding.to_vec2::<f32>()?)?);
-    }
-    Ok(())
-}
-
-#[cfg(all(
-    feature = "mobileclip2",
-    not(any(feature = "modernbert", feature = "modernbert-quantized"))
-))]
-fn cosine_similarity(lhs: &candle_core::Tensor, rhs: &candle_core::Tensor) -> Result<f32> {
-    Ok((lhs * rhs)?.sum_all()?.to_scalar::<f32>()?)
-}
-
-#[cfg(all(
-    feature = "mobileclip2",
-    any(feature = "modernbert", feature = "modernbert-quantized")
-))]
-fn maxsim_similarity(query: &candle_core::Tensor, image: &candle_core::Tensor) -> Result<f32> {
-    let image = image.to_device(query.device())?;
-    let similarities = query.matmul(&image.transpose(0, 1)?)?;
-    Ok(similarities.max(1)?.mean_all()?.to_scalar::<f32>()?)
-}
-
-#[cfg(feature = "mobileclip2")]
-fn bench_count(value: Option<&str>, env_name: &str, default: usize) -> Result<usize> {
-    value
-        .map(str::to_owned)
-        .or_else(|| env::var(env_name).ok())
-        .map_or(Ok(default), |value| {
-            value
-                .parse::<usize>()
-                .map_err(|e| anyhow::anyhow!("invalid {env_name} value {value:?}: {e}"))
-        })
-}
-
-#[cfg(feature = "mobileclip2")]
-fn benchmark_image_embeddings(
-    embedder: &witchcraft::Embedder,
-    path: &std::path::Path,
-    args: &[String],
-) -> Result<()> {
-    let profile = args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "profile" | "--profile"));
-    let counts = args
-        .iter()
-        .filter(|arg| !matches!(arg.as_str(), "profile" | "--profile"))
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    anyhow::ensure!(counts.len() <= 2, "benchimage expects [iters] [warmup] [profile]");
-    let iters = bench_count(counts.first().copied(), "WARP_BENCH_ITERS", 25)?;
-    let warmup = bench_count(counts.get(1).copied(), "WARP_BENCH_WARMUP", 5)?;
-    anyhow::ensure!(iters > 0, "image benchmark iterations must be greater than zero");
-
-    let image = witchcraft::mobileclip2::load_image(path, embedder.image_size())?
-        .to_device(embedder.device())?
-        .unsqueeze(0)?;
-    let run = || -> Result<candle_core::Tensor> {
-        let embedding = embedder.embed_image_tensor(&image)?;
-        let checksum = embedding
-            .sum_all()?
-            .to_device(&candle_core::Device::Cpu)?
-            .to_scalar::<f32>()?;
-        std::hint::black_box(checksum);
-        Ok(embedding)
-    };
-    for _ in 0..warmup {
-        run()?;
-    }
-    let mut times = Vec::with_capacity(iters);
-    for _ in 0..iters {
-        let started = std::time::Instant::now();
-        run()?;
-        times.push(started.elapsed());
-    }
-    times.sort_unstable();
-    let mean = times.iter().map(std::time::Duration::as_secs_f64).sum::<f64>() / iters as f64;
-    let p95 = ((iters * 95 + 99) / 100).saturating_sub(1).min(iters - 1);
-    println!("image: {}", path.display());
-    println!("device: {:?}", embedder.device().location());
-    println!("image_size: {}x{}", embedder.image_size(), embedder.image_size());
-    println!("embedding_shape: {:?}", run()?.dims());
-    println!("iters: {iters} warmup: {warmup}");
-    println!(
-        "model_only: median={:.2} ms mean={:.2} ms p95={:.2} ms throughput={:.2} images/s",
-        times[iters / 2].as_secs_f64() * 1000.0,
-        mean * 1000.0,
-        times[p95].as_secs_f64() * 1000.0,
-        1.0 / mean
-    );
-
-    if profile {
-        let (embedding, profile) = embedder.embed_image_tensor_profiled(&image)?;
-        embedding
-            .sum_all()?
-            .to_device(&candle_core::Device::Cpu)?
-            .to_scalar::<f32>()?;
-        println!("profile_total_ms: {:.2}", profile.total().as_secs_f64() * 1000.0);
-        let mut records = profile.records().iter().collect::<Vec<_>>();
-        records.sort_unstable_by(|a, b| b.elapsed.cmp(&a.elapsed));
-        for record in records.into_iter().take(30) {
-            println!(
-                "  {:>8.2} ms {:<56} {:?}",
-                record.elapsed.as_secs_f64() * 1000.0,
-                record.label,
-                record.shape
-            );
-        }
     }
     Ok(())
 }
@@ -539,167 +422,32 @@ fn image_description_from_metadata(metadata: &str) -> Option<String> {
 
 const IMAGE_DISPLAY_SCORE_THRESHOLD: f32 = 0.66;
 
-#[cfg(unix)]
-fn terminal_dimensions() -> Option<(u16, u16)> {
-    let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
-    let result = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) };
-    if result != 0 {
-        return None;
-    }
-    let size = unsafe { size.assume_init() };
-    (size.ws_col > 0 && size.ws_row > 0).then_some((size.ws_col, size.ws_row))
-}
+type CliSearchResult = (f32, String, Vec<String>, u32, String);
 
-#[cfg(not(unix))]
-fn terminal_dimensions() -> Option<(u16, u16)> {
-    None
-}
-
-#[cfg(feature = "mobileclip2")]
-fn image_contact_sheet(
-    paths: &[PathBuf],
-    cell_width: u16,
-    cell_height: u16,
-) -> Result<tempfile::NamedTempFile> {
-    const COLUMN_PIXELS: u32 = 8;
-    const ROW_PIXELS: u32 = 16;
-    const TILE_PADDING: u32 = 4;
-
-    let tile_width = u32::from(cell_width).saturating_mul(COLUMN_PIXELS).max(16);
-    let tile_height = u32::from(cell_height).saturating_mul(ROW_PIXELS).max(16);
-    let mut sheet = image::RgbaImage::from_pixel(
-        tile_width.saturating_mul(3),
-        tile_height.saturating_mul(3),
-        image::Rgba([0, 0, 0, 255]),
-    );
-    for (index, path) in paths.iter().take(9).enumerate() {
-        let decoded = match image::ImageReader::open(path)
-            .and_then(|reader| reader.with_guessed_format())
-            .map_err(anyhow::Error::from)
-            .and_then(|reader| reader.decode().map_err(anyhow::Error::from))
-        {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                eprintln!("warning: could not display {}: {error}", path.display());
-                continue;
-            }
-        };
-        let available_width = tile_width.saturating_sub(TILE_PADDING.saturating_mul(2));
-        let available_height = tile_height.saturating_sub(TILE_PADDING.saturating_mul(2));
-        let thumbnail = decoded.thumbnail(available_width, available_height).to_rgba8();
-        let column = (index % 3) as u32;
-        let row = (index / 3) as u32;
-        let x = column * tile_width + (tile_width - thumbnail.width()) / 2;
-        let y = row * tile_height + (tile_height - thumbnail.height()) / 2;
-        image::imageops::overlay(&mut sheet, &thumbnail, i64::from(x), i64::from(y));
-    }
-
-    let file = tempfile::Builder::new().suffix(".png").tempfile()?;
-    sheet.save(file.path())?;
-    Ok(file)
-}
-
-#[cfg(feature = "mobileclip2")]
-fn display_image_grid(paths: &[PathBuf]) {
-    if paths.is_empty() || !std::io::stdout().is_terminal() {
-        return;
-    }
-    let viu_available = Command::new("viu")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !viu_available {
-        return;
-    }
-
-    let (terminal_width, terminal_height) = terminal_dimensions().unwrap_or((120, 40));
-    let horizontal_margin = 2u16;
-    let top_margin = 1u16;
-    let bottom_margin = 4u16;
-    let grid_width = terminal_width
-        .saturating_sub(horizontal_margin.saturating_mul(2))
-        .max(3);
-    let grid_height = terminal_height
-        .saturating_sub(top_margin.saturating_add(bottom_margin))
-        .max(3);
-    let cell_width = (grid_width / 3).max(1);
-    let cell_height = (grid_height / 3).max(1);
-    let sheet = match image_contact_sheet(paths, cell_width, cell_height) {
-        Ok(sheet) => sheet,
-        Err(error) => {
-            eprintln!("warning: could not build image grid: {error}");
-            return;
+fn print_search_results(results: Vec<CliSearchResult>) -> Vec<PathBuf> {
+    let mut image_paths = Vec::new();
+    for (score, metadata, bodies, sub_idx, _date) in results {
+        let idx = (sub_idx as usize).min(bodies.len().saturating_sub(1));
+        let body = &bodies[idx];
+        let path = PathBuf::from(body);
+        let is_image = is_supported_image_path(&path);
+        if is_image && score < IMAGE_DISPLAY_SCORE_THRESHOLD {
+            continue;
         }
-    };
-
-    print!("\x1b[2J\x1b[H");
-    let _ = std::io::stdout().flush();
-    let child = Command::new("viu")
-        .args([
-            "-a",
-            "-x",
-            &horizontal_margin.to_string(),
-            "-y",
-            &top_margin.to_string(),
-            "-w",
-            &grid_width.to_string(),
-            "-h",
-            &grid_height.to_string(),
-            "-s",
-        ])
-        .arg(sheet.path())
-        .spawn();
-    let Ok(mut child) = child else {
-        return;
-    };
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    eprintln!("warning: viu could not display image grid");
-                }
-                break;
-            }
-            Ok(None) if started.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                eprintln!("warning: viu timed out; skipping image grid");
-                return;
-            }
-            Err(error) => {
-                eprintln!("warning: could not wait for viu: {error}");
-                return;
+        println!("{score}: {body} @ {sub_idx}");
+        if is_image {
+            if let Some(description) = image_description_from_metadata(&metadata) {
+                println!("{description}");
             }
         }
+        println!("=============================================");
+        if image_paths.len() < 9 && is_image && !image_paths.contains(&path) {
+            image_paths.push(path);
+        }
     }
-    let cursor_row = top_margin
-        .saturating_add(cell_height.saturating_mul(3))
-        .saturating_add(1)
-        .min(terminal_height.saturating_sub(1).max(1));
-    print!("\x1b[{cursor_row};1H");
-    let _ = std::io::stdout().flush();
+    image_paths
 }
 
-#[cfg(not(feature = "mobileclip2"))]
-fn display_image_grid(_paths: &[PathBuf]) {}
-
-#[cfg(feature = "mobileclip2")]
-fn image_paths_in_directory(directory: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
-    anyhow::ensure!(directory.is_dir(), "{} is not a directory", directory.display());
-    let mut paths = std::fs::read_dir(directory)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| is_supported_image_path(path))
-        .collect::<Vec<_>>();
-    paths.sort();
-    Ok(paths)
-}
 
 fn main() -> Result<()> {
     witchcraft::init_thread_pool();
@@ -708,6 +456,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let assets = std::path::PathBuf::from("assets");
     let db_name = std::path::PathBuf::from("mydb.sqlite");
+
+    if image_cli::run(&args, &assets, &db_name)? {
+        return Ok(());
+    }
 
     if args.len() == 3 && args[1] == "readcsv" {
         let mut db = DB::new_fast(db_name).unwrap();
@@ -731,176 +483,11 @@ fn main() -> Result<()> {
         )
         .unwrap();
         println!("reindex: done");
-    } else if args.len() == 3 && &args[1] == "imagetags" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let tags = witchcraft::image_tags::extract(std::path::Path::new(&args[2]), &assets)?;
-            println!("{}", serde_json::to_string_pretty(&tags)?);
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image tags require building with --features mobileclip2");
-    } else if (args.len() == 3 || args.len() == 4) && &args[1] == "embedimage" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            let mut db = DB::new_fast(db_name)?;
-            let (rowid, count) = if args.len() == 3 {
-                witchcraft::cache_image_embeddings_auto(
-                    &mut db,
-                    &embedder,
-                    std::path::Path::new(&args[2]),
-                )?
-            } else {
-                let rowid = args[2].parse::<u64>()?;
-                let count = witchcraft::cache_image_embeddings(
-                    &db,
-                    &embedder,
-                    rowid,
-                    std::path::Path::new(&args[3]),
-                )?;
-                (rowid, count)
-            };
-            println!("embedded {count} image vectors for rowid {rowid}");
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image embedding requires building with --features mobileclip2");
-    } else if (args.len() == 3 || args.len() == 4) && &args[1] == "embedimages" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let (force, directory) = if args.len() == 4 {
-                anyhow::ensure!(
-                    args[2] == "--force",
-                    "expected --force before the image directory"
-                );
-                (true, &args[3])
-            } else {
-                (false, &args[2])
-            };
-            let paths = image_paths_in_directory(std::path::Path::new(directory))?;
-            anyhow::ensure!(
-                !paths.is_empty(),
-                "no supported images found in {}",
-                directory
-            );
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            let mut db = DB::new_fast(db_name)?;
-            let results = witchcraft::cache_image_embeddings_auto_many(
-                &mut db,
-                &embedder,
-                &paths,
-                force,
-                |path, rowid, count| {
-                    println!("rowid {rowid}: {count} vectors for {}", path.display());
-                },
-            )?;
-            let vector_count = results.iter().map(|(_, count)| count).sum::<usize>();
-            let skipped = paths.len() - results.len();
-            println!(
-                "embedded or enriched {} images as {vector_count} vectors, skipped {skipped}; run `{} index` to index them",
-                results.len(),
-                args[0]
-            );
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image embedding requires building with --features mobileclip2");
     } else if args.len() >= 3 && &args[1] == "saliency" {
         let device = witchcraft::make_device();
         let embedder = witchcraft::Embedder::new(&device, &assets).unwrap();
         let text = args[2..].join(" ");
         print_saliency(&embedder, &text)?;
-    } else if args.len() == 3 && &args[1] == "image" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            print_embedding(&embedder.embed_image_path(&args[2])?)?;
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image embeddings require building with --features mobileclip2");
-    } else if args.len() >= 3 && &args[1] == "benchimage" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let device = witchcraft::make_device();
-            let started = std::time::Instant::now();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            println!("model_load_ms: {:.2}", started.elapsed().as_secs_f64() * 1000.0);
-            benchmark_image_embeddings(
-                &embedder,
-                std::path::Path::new(&args[2]),
-                &args[3..],
-            )?;
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image benchmarks require building with --features mobileclip2");
-    } else if args.len() >= 4 && &args[1] == "scoreimage" {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            let image = embedder.embed_image_path(&args[2])?.squeeze(0)?;
-            for text in &args[3..] {
-                #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-                {
-                    let query = embedder.embed(text)?.0.squeeze(0)?;
-                    println!("`{text}': score={}", maxsim_similarity(&query, &image)?);
-                }
-                #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
-                {
-                    let text_embedding = embedder.embed_text_pooled(text)?.squeeze(0)?.squeeze(0)?;
-                    println!(
-                        "`{text}': score={}",
-                        cosine_similarity(&image.squeeze(0)?, &text_embedding)?
-                    );
-                }
-            }
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image/text scoring requires building with --features mobileclip2");
-    } else if args.len() >= 3
-        && args[1] == "queryimage"
-        && (args.len() == 3 || (args.len() == 4 && args[2] == "-d"))
-    {
-        #[cfg(feature = "mobileclip2")]
-        {
-            let display_images = args[2] == "-d";
-            let image_path = if display_images { &args[3] } else { &args[2] };
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, &assets)?;
-            let db = DB::new_reader(db_name)?;
-            validate_semantic_search(&db, Some(&embedder))?;
-            let query = embedder.embed_image_path(image_path)?.squeeze(0)?;
-            witchcraft::reset_bucket_io_counters();
-            let results =
-                witchcraft::search_embeddings(&db, &query, None, 0.0, 10, None, false)?;
-            let mut image_paths = Vec::new();
-            for (score, metadata, bodies, sub_idx, _date) in results {
-                let idx = (sub_idx as usize).min(bodies.len().saturating_sub(1));
-                let body = &bodies[idx];
-                let path = PathBuf::from(body);
-                let is_image = is_supported_image_path(&path);
-                if is_image && score < IMAGE_DISPLAY_SCORE_THRESHOLD {
-                    continue;
-                }
-                println!("{score}: {body} @ {sub_idx}");
-                if is_image {
-                    if let Some(description) = image_description_from_metadata(&metadata) {
-                        println!("{description}");
-                    }
-                }
-                println!("=============================================");
-                if image_paths.len() < 9 && is_image && !image_paths.contains(&path) {
-                    image_paths.push(path);
-                }
-            }
-            witchcraft::log_bucket_io_counters();
-            if display_images {
-                display_image_grid(&image_paths);
-            }
-        }
-        #[cfg(not(feature = "mobileclip2"))]
-        anyhow::bail!("image querying requires building with --features mobileclip2");
     } else if args.len() >= 3 && (args[1] == "query" || args[1] == "hybrid" || args[1] == "fulltext") {
         let display_images = args[2] == "-d";
         let query_args = if display_images { &args[3..] } else { &args[2..] };
@@ -919,32 +506,10 @@ fn main() -> Result<()> {
         witchcraft::reset_bucket_io_counters();
         let results =
             witchcraft::search(&db, embedder.as_ref(), &mut cache, q, 0.0, 10, use_fulltext, None).unwrap();
-        let mut image_paths = Vec::new();
-        for (score, metadata, bodies, sub_idx, _date) in results {
-            let idx = (sub_idx as usize).min(bodies.len().saturating_sub(1));
-            let body = &bodies[idx];
-            let path = PathBuf::from(body);
-            let is_image = is_supported_image_path(&path);
-            if is_image && score < IMAGE_DISPLAY_SCORE_THRESHOLD {
-                continue;
-            }
-            println!("{score}: {body} @ {sub_idx}");
-            if is_image {
-                if let Some(description) = image_description_from_metadata(&metadata) {
-                    println!("{description}");
-                }
-            }
-            println!("=============================================");
-            if image_paths.len() < 9
-                && is_image
-                && !image_paths.contains(&path)
-            {
-                image_paths.push(path);
-            }
-        }
+        let image_paths = print_search_results(results);
         witchcraft::log_bucket_io_counters();
         if display_images {
-            display_image_grid(&image_paths);
+            image_cli::display_image_grid(&image_paths);
         }
     } else if args.len() >= 4
         && (args[1] == "querycsv" || args[1] == "hybridcsv" || args[1] == "fulltextcsv" || args[1] == "exactcsv")
