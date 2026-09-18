@@ -11,8 +11,6 @@ use uuid::Uuid;
 
 mod histogram;
 #[cfg(feature = "mobileclip2")]
-mod mobileclip2_matrix;
-#[cfg(feature = "mobileclip2")]
 mod mobileclip2_ivf;
 #[cfg(feature = "mobileclip2")]
 #[path = "image_cli.rs"]
@@ -440,9 +438,9 @@ fn print_search_results(results: Vec<CliSearchResult>) -> Vec<PathBuf> {
     for (score, metadata, bodies, sub_idx, _date) in results {
         let idx = (sub_idx as usize).min(bodies.len().saturating_sub(1));
         let body = &bodies[idx];
-        let path = PathBuf::from(body);
+        let path = witchcraft::normalize_image_path(Path::new(body));
         let is_image = is_supported_image_path(&path);
-        println!("{score}: {body} @ {sub_idx}");
+        println!("{score}: {} @ {sub_idx}", path.display());
         if is_image {
             if let Some(description) = image_description_from_metadata(&metadata) {
                 println!("{description}");
@@ -557,7 +555,7 @@ fn main() -> Result<()> {
         let mut db = DB::new_fast(db_name).unwrap();
         db.clear();
     } else {
-        eprintln!("\n*** Usage: {} clear | readcsv <file> | embed | imagetags <path> | embedimage [rowid] <path> | embedimages [--force] <directory>... | clipembedimages <matrix> <directory>... | clipquery [-d] <matrix> <text>... | clipivfbuild [--force] <matrix> | clipivfquery [-d] [--exact] <text>... | index | reindex | saliency <text> | image <path> [iters] [warmup] [profile] | scoreimage <path> <text>... | query [-d] <text> | queryimage [-d] <path> | hybrid [-d] <text> | querycsv|exactcsv <file> <results-file> ***\n", args[0]);
+        eprintln!("\n*** Usage: {} clear | readcsv <file> | embed | imagetags <path> | embedimage [rowid] <path> | embedimages [--force] <directory>... | clipregister <directory>... | clipembed | clipindex | clipivfquery [-d] [--exact] <text>... | index | reindex | saliency <text> | image <path> [iters] [warmup] [profile] | scoreimage <path> <text>... | query [-d] <text> | queryimage [-d] <path> | hybrid [-d] <text> | querycsv|exactcsv <file> <results-file> ***\n", args[0]);
     };
     Ok(())
 }
