@@ -50,3 +50,5 @@ backup/
 scifact/
 xtr-base-en/
 *.safetensors
+output.txt
+/kernels_metal.tar.zst
