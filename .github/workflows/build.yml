@@ -1,0 +1,92 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pin an explicit image, not macos-latest: the label is a moving
+          # alias and has startup-failed without scheduling a runner.
+          - os: macos-15
+            name: macos-arm64
+            target: aarch64-apple-darwin
+            bin: target/aarch64-apple-darwin/release/examples/pickbrain
+            features: modernbert-quantized,neso-metal,progress,sqlite,embed-assets
+            rustflags: ''
+          - os: macos-15-intel
+            name: macos-x86_64
+            target: x86_64-apple-darwin
+            bin: target/x86_64-apple-darwin/release/examples/pickbrain
+            features: modernbert-quantized,neso-metal,progress,sqlite,embed-assets
+            # Same flags as the Makefile's Intel Mac branch.
+            rustflags: '-C target-feature=+avx2,+fma'
+        # To add Windows builds later:
+        #   1. Add an entry here:
+        #        - os: windows-latest
+        #          name: windows-x64
+        #          features: modernbert-quantized,neso-d3d12,progress,sqlite,embed-assets
+        #   2. Finish the Windows fallthrough in the Makefile's platform
+        #      detection ("ifeq ($(UNAME_S),...)" block). The DXIL kernel cache
+        #      kernels/out/kernels_dxil.tar.zst is committed and build.rs falls
+        #      back to it when Neso is absent.
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Third-party actions (dtolnay/rust-toolchain, Swatinem/rust-cache, etc.)
+      # are not allowlisted in this org; use the stock rustup instead. Rust is
+      # preinstalled on GitHub-hosted runners.
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Download ModernBERT assets
+        run: |
+          mkdir -p assets
+          curl --fail --location --output assets/modernbert-assets.tar.gz \
+            https://github.com/dropbox/witchcraft/releases/download/modernbert-96d-gated-v1/modernbert-assets.tar.gz
+          tar -xzf assets/modernbert-assets.tar.gz -C assets
+
+      - name: Quantize to GGUF
+        run: cargo run -p quantize --release -- assets/modernbert.safetensors assets/modernbert.gguf
+
+      - name: Build pickbrain
+        # build.rs uses the committed Metal kernel cache when Neso is absent
+        # (kernels_metal*.tar.zst for arm64, kernels_metal_nosimd for x86_64).
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --target ${{ matrix.target }} --features ${{ matrix.features }} --example pickbrain
+
+      - name: Stage pickbrain
+        run: |
+          mkdir -p dist
+          cp ${{ matrix.bin }} dist/pickbrain-${{ matrix.name }}
+          ls -la dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pickbrain-${{ matrix.name }}
+          path: dist/
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
