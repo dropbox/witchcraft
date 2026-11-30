@@ -171,6 +171,9 @@ fn install(home: &Path, state: &Path, args: &[String]) -> Result<()> {
     write_private(&path, launch_agent(args, &state.join("watch.log")).as_bytes())?;
     checked(Command::new("/bin/launchctl").args(["enable", &service]))?;
     checked(Command::new("/bin/launchctl").arg("bootstrap").arg(&domain).arg(&path))?;
+    // KillAutoRestart after an external pkill can leave the job loaded with a spawn
+    // pended that launchd never executes; kickstart deterministically (re)starts it.
+    checked(Command::new("/bin/launchctl").args(["kickstart", "-k", &service]))?;
     eprintln!("Registered {service}; log: {}", state.join("watch.log").display());
     Ok(())
 }
