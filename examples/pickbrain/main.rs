@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod claude_code;
 mod codex;
 mod gemini;
+mod install;
 pub mod mcp;
 mod pi;
 mod slack;
@@ -2560,6 +2561,9 @@ fn main() -> Result<()> {
     if args.iter().any(|arg| arg == "--watch") {
         return pickbrain_watch::watch(args.into_iter().map(std::ffi::OsString::from));
     }
+    if args.iter().any(|arg| arg == "--install" || arg == "install") {
+        return install::install();
+    }
     let mut session_filter: Option<String> = None;
     let mut branch_filter: Option<String> = None;
     let mut exclude_sessions: Vec<String> = Vec::new();
@@ -2585,6 +2589,7 @@ fn main() -> Result<()> {
             "--help" | "-h" => {
                 eprintln!("Usage:");
                 eprintln!("  pickbrain [options] [query]");
+                eprintln!("  pickbrain install             install binary and skills (~/.local/bin, editor skill dirs)");
                 eprintln!("  pickbrain --dump <session-id|channel|thr:ts> [--turns N-M] [--since T] [--no-thinking]");
                 eprintln!("  pickbrain --mcp");
                 eprintln!("  pickbrain --nuke");

@@ -222,25 +222,10 @@ pickbrain-test: pickbrain
 	cargo test --release $(BUILD_TARGET) --features $(PICKBRAIN_FEATURES) --example pickbrain
 	python3 examples/pickbrain/mcp_test.py ./pickbrain
 
+# Delegate to the binary; `pickbrain install` also works outside the Makefile
+# (Homebrew builds run it in post_install or users run it directly).
 pickbrain-install: pickbrain
-	@pkill -u "$$(id -u)" -x pickbrain || test $$? -eq 1
-	mkdir -p ~/bin ~/.claude/skills/pickbrain ~/.codex/skills/pickbrain ~/.pi/agent/skills/pickbrain ~/.pi/agent/extensions/pickbrain ~/.gemini/antigravity/skills/pickbrain
-	ln -f $(realpath pickbrain) ~/bin/pickbrain
-	rm -f ~/.claude/skills/pickbrain/skill.md ~/.codex/skills/pickbrain/skill.md ~/.pi/agent/skills/pickbrain/skill.md
-	cp skills/pickbrain/SKILL.md ~/.claude/skills/pickbrain/SKILL.md
-	cp skills/pickbrain-codex/SKILL.md ~/.codex/skills/pickbrain/SKILL.md
-	cp skills/pickbrain-pi/SKILL.md ~/.pi/agent/skills/pickbrain/SKILL.md
-	cp skills/pickbrain/GEMINI_SKILL.md ~/.gemini/antigravity/skills/pickbrain/SKILL.md
-	cp extensions/pickbrain-pi/index.ts ~/.pi/agent/extensions/pickbrain/index.ts
-ifeq ($(UNAME_S),Linux)
-	@if systemctl --user show-environment >/dev/null 2>&1; then \
-		~/bin/pickbrain --register; \
-	else \
-		echo "Skipping Pickbrain background registration: systemd user manager unavailable. Run pickbrain --watch manually if needed."; \
-	fi
-else
-	~/bin/pickbrain --register
-endif
+	$(PICKBRAIN_BIN) install
 
 macintel: prereqs neso-kernels-metal-nosimd download
 	RUSTFLAGS='-C target-cpu=haswell' cargo build --release --target x86_64-apple-darwin --features $(ENCODER),neso-metal,progress,sqlite
