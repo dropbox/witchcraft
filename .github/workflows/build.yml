@@ -113,8 +113,12 @@ jobs:
           # One checksum file per tarball; the jobs in the matrix run in
           # parallel and each attaches its own, so a combined checksums.txt
           # would race with the release attachment.
-          (cd dist && shasum -a 256 pickbrain-${version}-${{ matrix.name }}.tar.gz \
-            > pickbrain-${version}-${{ matrix.name }}.tar.gz.sha256)
+          # Skipped on Windows: shasum isn't available there and the checksum
+          # only exists to support Homebrew, which is macOS-only.
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            (cd dist && shasum -a 256 pickbrain-${version}-${{ matrix.name }}.tar.gz \
+              > pickbrain-${version}-${{ matrix.name }}.tar.gz.sha256)
+          fi
           ls -la dist/
 
       - name: Upload artifact
