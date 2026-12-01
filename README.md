@@ -1,6 +1,4 @@
-# Witchcraft
-
-(formerly known as Rust-Warp)
+# Witchcraft and Pickbrain #
 
 This is a from-scratch reimplementation of Stanford's XTR-Warp semantic search
 engine ( https://github.com/jlscheerer/xtr-warp ) in safe rust, using a
@@ -11,20 +9,37 @@ is lightning fast (14ms p.95 end-to-end search latency on NFCorpus, at 34%
 NDCG@10, on an Apple Macbook Pro M4 Max, more than twice as fast as the
 original XTR-WARP on server-class hardware.)
 
-Version 0.2.0 adds native support for Windows GPUs without relying on OpenVINO
-etc, a much more compact on-disk index format, better scalability with index
-updates, better search accuracy, and many updates to the Pickbrain agent memory
-tool, among them the ability to register as a launchd service on MacOS, so that
-the index is kept updated in the background, reducing the risk of having to
-wait on index updates during queries.
+The killer app, which comes included, is the Pickbrain tool that creates a
+rapid-queryable semantic index of all your agent sessions, to quickly let you
+locate sessions and resume them, and to use as a skill for equipping your agents
+with long-term memory.
 
 ![pickbrain](pickbrain.png)
 
-# Prerequisites #
+# Installing Pickbrain (macOS, Homebrew) #
+
+On a Mac (both ARM and x86), you can install the prebuilt pickbrain binary directly with:
+
+```
+brew install jacobgorm/pickbrain/pickbrain
+```
+
+and when the homebrew install finishes, run:
+```
+pickbrain install
+```
+
+To install agent skills and register a background session watcher with launchd,
+so that you don't have to wait for ingestions at query-time.
+
+# Building and Running #
+
+## Prerequisites ##
 
 Needs uv, make, and the rust toolchain.
 
-# Building and Running #
+## Build with make ##
+
 The default build uses our ModernBERT retrieval model with 96-dimensional
 token embeddings and token gating. Make downloads a compressed archive of the
 safetensors weights, config, and tokenizer from the
