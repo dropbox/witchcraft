@@ -73,10 +73,23 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --target ${{ matrix.target }} --features ${{ matrix.features }} --example pickbrain
 
+      - name: Smoke test
+        run: ${{ matrix.bin }} --version
+
       - name: Stage pickbrain
         run: |
+          version="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          cp ${{ matrix.bin }} dist/pickbrain-${{ matrix.name }}
+          # Homebrew formulas expect a tarball with a versioned name, not a bare
+          # Mach-O (actions/upload-artifact handles binary paths poorly).
+          cp ${{ matrix.bin }} dist/pickbrain
+          tar -czf dist/pickbrain-${version}-${{ matrix.name }}.tar.gz -C dist pickbrain
+          rm dist/pickbrain
+          # One checksum file per tarball; the jobs in the matrix run in
+          # parallel and each attaches its own, so a combined checksums.txt
+          # would race with the release attachment.
+          (cd dist && shasum -a 256 pickbrain-${version}-${{ matrix.name }}.tar.gz \
+            > pickbrain-${version}-${{ matrix.name }}.tar.gz.sha256)
           ls -la dist/
 
       - name: Upload artifact
