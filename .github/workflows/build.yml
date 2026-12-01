@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [master]
+    branches: [buildtest]
     tags: ["*"]
   pull_request:
   workflow_dispatch:
