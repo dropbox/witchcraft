@@ -10,6 +10,12 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Run every step under bash on all runners (macOS and Windows) so the matrix
+# shares one shell dialect.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: build (${{ matrix.name }})
@@ -33,18 +39,38 @@ jobs:
             features: modernbert-quantized,neso-metal,progress,sqlite,embed-assets
             # Same flags as the Makefile's Intel Mac branch.
             rustflags: '-C target-feature=+avx2,+fma'
-        # To add Windows builds later:
-        #   1. Add an entry here:
-        #        - os: windows-latest
-        #          name: windows-x64
-        #          features: modernbert-quantized,neso-d3d12,progress,sqlite,embed-assets
-        #   2. Finish the Windows fallthrough in the Makefile's platform
-        #      detection ("ifeq ($(UNAME_S),...)" block). The DXIL kernel cache
-        #      kernels/out/kernels_dxil.tar.zst is committed and build.rs falls
-        #      back to it when Neso is absent.
+          - os: windows-latest
+            name: windows-x64
+            target: x86_64-pc-windows-msvc
+            bin: target/x86_64-pc-windows-msvc/release/examples/pickbrain.exe
+            features: modernbert-quantized,neso-d3d12,progress,sqlite,embed-assets
+            # Same flags as the Makefile's winintel target.
+            rustflags: '-C target-feature=+avx2'
+        # Build.rs consumes the committed DXIL kernel cache
+        # kernels/out/kernels_dxil.tar.zst for the Windows target when Neso is
+        # unavailable (it is, here: kernels/build.py needs Triton, which has no
+        # Windows wheels on PyPI, so the DXIL cache cannot be regenerated on a
+        # Windows runner). If you update Neso's kernels, rerun
+        # `make winintel` locally and commit the refreshed cache.
 
     steps:
       - uses: actions/checkout@v7
+
+      # Obtain dxc by downloading the official prebuilt Windows binaries from
+      # the DX Compiler release instead of cloning and building
+      # DirectXShaderCompiler from source (a cfg.sh-style configure + ninja
+      # build works but costs the runner 30+ minutes; the release binaries are
+      # the same tooling). Pin the tag for reproducibility. kernels/build.py
+      # picks it up via DXC_PATH if a Neso venv is ever available (see the
+      # matrix note above); without one the build uses the committed cache.
+      - name: Download prebuilt DXC
+        if: runner.os == 'Windows'
+        run: |
+          curl --fail --location --output dxc.zip \
+            https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip
+          pwsh -NoProfile -Command "Expand-Archive -Path dxc.zip -DestinationPath tools/dxc -Force"
+          rm dxc.zip
+          echo "DXC_PATH=$PWD/tools/dxc/bin/x64/dxc.exe" >> "$GITHUB_ENV"
 
       # Third-party actions (dtolnay/rust-toolchain, Swatinem/rust-cache, etc.)
       # are not allowlisted in this org; use the stock rustup instead. Rust is

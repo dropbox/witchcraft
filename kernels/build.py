@@ -42,7 +42,7 @@ _BIN = _VENV / "Scripts" if sys.platform == "win32" else _VENV / "bin"
 PYTHON = str(_BIN / "python")
 NINJA = str(_BIN / "ninja") if (_BIN / "ninja").exists() else (shutil.which("ninja") or "ninja")
 COMPILE_STEP = str(SCRIPT_DIR / "compile_step.py")
-DXC = os.environ.get("DXC_PATH", str(SCRIPT_DIR.parent.parent / "directxshadercompiler" / "build-release" / "bin" / "dxc"))
+DXC = os.environ.get("DXC_PATH", str(SCRIPT_DIR.parent.parent / "directxshadercompiler" / "build" / "bin" / "dxc"))
 
 
 def gen_ttir():
@@ -294,8 +294,7 @@ if __name__ == "__main__":
 
     gen_ttir()
     for p in platforms:
-#        {"metal": gen_ninja_metal, "metal_nosimd": gen_ninja_metal_nosimd, "hlsl": gen_ninja_hlsl}[p]()
-        {"metal": gen_ninja_metal, "metal_nosimd": gen_ninja_metal_nosimd}[p]()
+        {"metal": gen_ninja_metal, "metal_nosimd": gen_ninja_metal_nosimd, "hlsl": gen_ninja_hlsl}[p]()
     for p in platforms:
         if not run_ninja(p):
             sys.exit(1)
