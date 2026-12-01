@@ -1,4 +1,4 @@
-//! install.rs — `pickbrain install`
+//! install.rs — `pickbrain --install`
 //!
 //! Replaces the Makefile `pickbrain-install` target: installs the editor
 //! skills and the pi extension from files embedded at build time and registers
