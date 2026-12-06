@@ -26,7 +26,7 @@ brew install jacobgorm/pickbrain/pickbrain
 
 and when the homebrew install finishes, run:
 ```
-pickbrain install
+pickbrain --install
 ```
 
 To install agent skills and register a background session watcher with launchd,
