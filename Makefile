@@ -183,21 +183,13 @@ mobileclip2-stock-assets: env/bin/transformers | assets
 mobileclip2-assets: mobileclip2-stock-assets
 	@test -f assets/mobileclip2.safetensors || cp assets/mobileclip2-stock.safetensors assets/mobileclip2.safetensors
 
-mobileclip2-xtr-assets: mobileclip2-stock-assets
-	@test -f assets/mobileclip2.safetensors || (echo "missing fine-tuned assets/mobileclip2.safetensors" >&2; exit 1)
-	@test -f assets/mobileclip2-xtr.safetensors || (echo "missing assets/mobileclip2-xtr.safetensors; run scripts/export_mobileclip2_xtr.py <checkpoint> assets/mobileclip2-xtr.safetensors" >&2; exit 1)
-
 assets/mobileclip2.gguf: assets/mobileclip2.safetensors | assets prereqs
 	cargo run -p quantize --release -- --prefix visual.trunk. assets/mobileclip2.safetensors assets/mobileclip2.gguf
-
-assets/mobileclip2-xtr.gguf: assets/mobileclip2-xtr.safetensors | assets prereqs
-	cargo run -p quantize --release -- assets/mobileclip2-xtr.safetensors assets/mobileclip2-xtr.gguf
 
 mobileclip2-xtr-quantized-assets: \
 	modernbert-quantized-assets \
 	mobileclip2-xtr-assets \
-	assets/mobileclip2.gguf \
-	assets/mobileclip2-xtr.gguf
+	assets/mobileclip2.gguf
 
 geotag-assets: env/pyvenv.cfg | assets
 	$(PYTHON_BIN) scripts/download_geotag_assets.py
