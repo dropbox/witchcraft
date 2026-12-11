@@ -454,7 +454,9 @@ pub struct QueryEmbeddings {
 pub fn embed_query_for_search(embedder: &Embedder, text: &str) -> Result<QueryEmbeddings> {
     if query_token_salience_enabled() {
         let output = embedder.embed_query_with_gate_scores_and_tokens(text)?;
-        let weights = output.gate_scores.map(query_weights_from_gate_scores);
+        let weights = output
+            .gate_scores
+            .map(|gate_scores| query_weights_from_gate_scores(gate_scores, &output.tokens));
         Ok(QueryEmbeddings {
             embeddings: output.embeddings.get(0)?,
             weights,
