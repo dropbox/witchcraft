@@ -222,10 +222,10 @@ pickbrain-test: pickbrain
 	cargo test --release $(BUILD_TARGET) --features $(PICKBRAIN_FEATURES) --example pickbrain
 	python3 examples/pickbrain/mcp_test.py ./pickbrain
 
-# Delegate to the binary; `pickbrain install` also works outside the Makefile
+# Delegate to the binary; `pickbrain --install` also works outside the Makefile
 # (Homebrew builds run it in post_install or users run it directly).
 pickbrain-install: pickbrain
-	$(PICKBRAIN_BIN) install
+	$(PICKBRAIN_BIN) --install
 
 macintel: prereqs neso-kernels-metal-nosimd download
 	RUSTFLAGS='-C target-cpu=haswell' cargo build --release --target x86_64-apple-darwin --features $(ENCODER),neso-metal,progress,sqlite
