@@ -75,11 +75,6 @@ pub struct Embedder {
     query_tokenizer: Tokenizer,
     model: t5_encoder::T5EncoderModel,
     assets: std::path::PathBuf,
-    #[cfg(all(
-        feature = "mobileclip2",
-        any(feature = "modernbert", feature = "modernbert-quantized")
-    ))]
-    image_model: crate::mobileclip2::XtrImageEncoder,
 }
 
 pub struct EmbeddingOutput {
@@ -109,24 +104,11 @@ impl Embedder {
         )))]
         let text_device = device.clone();
         let model = builder.build_encoder(&text_device, assets)?;
-        #[cfg(all(
-            feature = "mobileclip2",
-            any(feature = "modernbert", feature = "modernbert-quantized")
-        ))]
-        let image_model = {
-            let image_device = crate::make_image_device(device);
-            crate::mobileclip2::XtrImageEncoder::load(&image_device, assets)?
-        };
         Ok(Self {
             tokenizer,
             query_tokenizer,
             model,
             assets: assets.to_path_buf(),
-            #[cfg(all(
-                feature = "mobileclip2",
-                any(feature = "modernbert", feature = "modernbert-quantized")
-            ))]
-            image_model,
         })
     }
 
@@ -157,44 +139,45 @@ impl Embedder {
         self.embed_inner_with_tokenizer(text, true, &self.query_tokenizer)
     }
 
-    #[cfg(feature = "mobileclip2")]
+    #[cfg(all(
+        feature = "mobileclip2",
+        not(any(feature = "modernbert", feature = "modernbert-quantized"))
+    ))]
     pub fn embed_text_pooled(&self, text: &str) -> Result<Tensor> {
-        #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-        {
-            let (tokens, _) = self.embed(text)?;
-            return normalize_l2(&tokens.mean(1)?.unsqueeze(1)?);
-        }
-        #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
-        {
         let encoding = self.tokenizer.encode(text, true).map_err(|err| anyhow!("tokenize text: {err}"))?;
         let ids = encoding.get_ids();
         let input = Tensor::new(ids, self.model.device())?.unsqueeze(0)?;
         let embeddings = self.model.forward_text_pooled(&input)?.unsqueeze(1)?;
         normalize_l2(&embeddings)
-        }
     }
 
-    #[cfg(feature = "mobileclip2")]
+    #[cfg(all(
+        feature = "mobileclip2",
+        not(any(feature = "modernbert", feature = "modernbert-quantized"))
+    ))]
     pub fn embed_image_path<P: AsRef<std::path::Path>>(&self, path: P) -> Result<Tensor> {
         let image = crate::mobileclip2::load_image(path, self.image_size())?;
         self.embed_image_tensor(&image)
     }
 
-    #[cfg(feature = "mobileclip2")]
+    #[cfg(all(
+        feature = "mobileclip2",
+        not(any(feature = "modernbert", feature = "modernbert-quantized"))
+    ))]
     pub fn embed_image_tensor(&self, image: &Tensor) -> Result<Tensor> {
         let image = match image.dims().len() {
             3 => image.to_device(self.device())?.unsqueeze(0)?,
             4 => image.to_device(self.device())?,
             rank => anyhow::bail!("expected CHW or NCHW image tensor, got rank {rank}"),
         };
-        #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-        let embeddings = self.image_model.forward(&image)?;
-        #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
         let embeddings = self.model.forward_image(&image)?.unsqueeze(1)?;
         normalize_l2(&embeddings)
     }
 
-    #[cfg(feature = "mobileclip2")]
+    #[cfg(all(
+        feature = "mobileclip2",
+        not(any(feature = "modernbert", feature = "modernbert-quantized"))
+    ))]
     pub fn embed_image_tensor_profiled(
         &self,
         image: &Tensor,
@@ -204,9 +187,6 @@ impl Embedder {
             4 => image.to_device(self.device())?,
             rank => anyhow::bail!("expected CHW or NCHW image tensor, got rank {rank}"),
         };
-        #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-        let (embeddings, mut profile) = self.image_model.forward_profiled(&image)?;
-        #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
         let (embeddings, mut profile) = {
             let (embeddings, profile) = self.model.forward_image_profiled(&image)?;
             (embeddings.unsqueeze(1)?, profile)
@@ -219,19 +199,16 @@ impl Embedder {
         Ok((normalized, profile))
     }
 
-    #[cfg(feature = "mobileclip2")]
+    #[cfg(all(
+        feature = "mobileclip2",
+        not(any(feature = "modernbert", feature = "modernbert-quantized"))
+    ))]
     pub fn image_size(&self) -> usize {
-        #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-        return self.image_model.image_size();
-        #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
         self.model.image_size()
     }
 
     #[cfg(feature = "mobileclip2")]
     pub fn device(&self) -> &Device {
-        #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-        return self.image_model.device();
-        #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
         self.model.device()
     }
 

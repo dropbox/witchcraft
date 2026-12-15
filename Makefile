@@ -186,9 +186,9 @@ mobileclip2-assets: mobileclip2-stock-assets
 assets/mobileclip2.gguf: assets/mobileclip2.safetensors | assets prereqs
 	cargo run -p quantize --release -- --prefix visual.trunk. assets/mobileclip2.safetensors assets/mobileclip2.gguf
 
-mobileclip2-xtr-quantized-assets: \
+mobileclip2-quantized-assets: \
 	modernbert-quantized-assets \
-	mobileclip2-xtr-assets \
+	mobileclip2-assets \
 	assets/mobileclip2.gguf
 
 geotag-assets: env/pyvenv.cfg | assets
@@ -201,9 +201,9 @@ DOWNLOAD_TARGETS := modernbert-quantized-assets
 else ifeq ($(ENCODER),mobileclip2)
 DOWNLOAD_TARGETS := mobileclip2-assets
 else ifeq ($(ENCODER),mobileclip2-modernbert)
-DOWNLOAD_TARGETS := modernbert-assets mobileclip2-xtr-assets
+DOWNLOAD_TARGETS := modernbert-assets mobileclip2-assets
 else ifeq ($(ENCODER),mobileclip2-modernbert-quantized)
-DOWNLOAD_TARGETS := mobileclip2-xtr-quantized-assets
+DOWNLOAD_TARGETS := mobileclip2-quantized-assets
 else
 DOWNLOAD_TARGETS := assets assets/xtr-config.json assets/xtr-tokenizer.json assets/xtr.gguf
 endif
@@ -293,8 +293,8 @@ mobileclip2-bench: prereqs mobileclip2-assets
 	if [ "$(PROFILE)" = "1" ] || [ "$(PROFILE)" = "true" ] || [ "$(PROFILE)" = "yes" ] || [ "$(PROFILE)" = "on" ]; then profile_arg="profile"; fi; \
 	cargo run --release $(BUILD_TARGET) --no-default-features --features $(MOBILECLIP2_CLI_FEATURES) --bin warp-cli -- benchimage "$(IMAGE)" $$profile_arg
 
-mobileclip2-xtr: prereqs download
-	cargo build --release $(BUILD_TARGET) --features $(CLI_FEATURES),mobileclip2 --bin warp-cli
+mobileclip2-quantized: prereqs download
+	cargo build --release $(BUILD_TARGET) --features $(ENCODER),neso-metal,progress,sqlite --bin warp-cli
 	ln -sf $(CLI_BIN) ./warp-cli
 
 %: %.zst
@@ -457,8 +457,8 @@ distclean:
 	macintel \
 	mobileclip2-assets \
 	mobileclip2-bench \
-	mobileclip2-xtr-assets \
-	mobileclip2-xtr-quantized-assets \
+	mobileclip2-quantized \
+	mobileclip2-quantized-assets \
 	geotag-assets \
 	modernbert-assets \
 	modernbert-quantized-assets \

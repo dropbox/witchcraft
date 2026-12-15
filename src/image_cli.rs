@@ -1,4 +1,6 @@
-use super::{print_search_results, validate_semantic_search, DB};
+use super::print_search_results;
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+use super::{validate_semantic_search, DB};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -20,16 +22,8 @@ fn print_embedding(embedding: &candle_core::Tensor) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
 fn cosine_similarity(lhs: &candle_core::Tensor, rhs: &candle_core::Tensor) -> Result<f32> {
     Ok((lhs * rhs)?.sum_all()?.to_scalar::<f32>()?)
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-fn maxsim_similarity(query: &candle_core::Tensor, image: &candle_core::Tensor) -> Result<f32> {
-    let image = image.to_device(query.device())?;
-    let similarities = query.matmul(&image.transpose(0, 1)?)?;
-    Ok(similarities.max(1)?.mean_all()?.to_scalar::<f32>()?)
 }
 
 fn bench_count(value: Option<&str>, env_name: &str, default: usize) -> Result<usize> {
@@ -43,6 +37,7 @@ fn bench_count(value: Option<&str>, env_name: &str, default: usize) -> Result<us
         })
 }
 
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 fn benchmark_image_embeddings(embedder: &witchcraft::Embedder, path: &Path, args: &[String]) -> Result<()> {
     let profile = args.iter().any(|arg| matches!(arg.as_str(), "profile" | "--profile"));
     let counts = args
@@ -547,6 +542,186 @@ fn display_image_clusters(clusters: &[(String, Vec<PathBuf>)]) {
     }
 }
 
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn load_embedder(assets: &Path) -> anyhow::Result<witchcraft::Embedder> {
+    let device = witchcraft::make_device();
+    witchcraft::Embedder::new(&device, assets)
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn load_pooled_model(
+    assets: &Path,
+) -> anyhow::Result<witchcraft::mobileclip2::StockMobileClip2> {
+    let device = witchcraft::make_image_device(&witchcraft::make_device());
+    Ok(witchcraft::mobileclip2::StockMobileClip2::load(&device, assets)?)
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn embed_image_into_index(args: &[String], assets: &Path, db_name: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() == 3 || args.len() == 4, "embedimage expects [rowid] <path>");
+    let embedder = load_embedder(assets)?;
+    let mut db = DB::new_fast(db_name.to_path_buf())?;
+    let (rowid, count) = if args.len() == 3 {
+        witchcraft::cache_image_embeddings_auto(&mut db, &embedder, Path::new(&args[2]))?
+    } else {
+        let rowid = args[2].parse::<u64>()?;
+        let count = witchcraft::cache_image_embeddings(&db, &embedder, rowid, Path::new(&args[3]))?;
+        (rowid, count)
+    };
+    println!("embedded {count} image vectors for rowid {rowid}");
+    Ok(())
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn embed_image_into_index(_args: &[String], _assets: &Path, _db_name: &Path) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "embedimage indexes XTR-style image token vectors and is unavailable in combined \
+         ModernBERT builds; run `clipregister` and `clipembed` for pooled MobileCLIP2 embeddings"
+    );
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn embed_images_into_index(args: &[String], assets: &Path, db_name: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        args.len() >= 3,
+        "embedimages expects [--force] <directory>..."
+    );
+    let (force, directories) = if args[2] == "--force" {
+        anyhow::ensure!(args.len() >= 4, "embedimages expects a directory after --force");
+        (true, &args[3..])
+    } else {
+        (false, &args[2..])
+    };
+    let directories = directories.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let paths = image_paths_in_directories(&directories)?;
+    anyhow::ensure!(!paths.is_empty(), "no supported images found under the supplied directories");
+    let embedder = load_embedder(assets)?;
+    let mut db = DB::new_fast(db_name.to_path_buf())?;
+    let results = witchcraft::cache_image_embeddings_auto_many(
+        &mut db,
+        &embedder,
+        &paths,
+        force,
+        |path, rowid, count| {
+            println!("rowid {rowid}: {count} vectors for {}", path.display());
+        },
+    )?;
+    let vector_count = results.iter().map(|(_, count)| count).sum::<usize>();
+    let skipped = paths.len() - results.len();
+    println!(
+        "embedded or enriched {} images as {vector_count} vectors, skipped {skipped}; run `{} index` to index them",
+        results.len(),
+        args[0]
+    );
+    Ok(())
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn embed_images_into_index(_args: &[String], _assets: &Path, _db_name: &Path) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "embedimages indexes XTR-style image token vectors and is unavailable in combined \
+         ModernBERT builds; run `clipregister` and `clipembed` for pooled MobileCLIP2 embeddings"
+    );
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn bench_image(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 3, "benchimage expects an image path");
+    let started = Instant::now();
+    let embedder = load_embedder(assets)?;
+    println!("model_load_ms: {:.2}", started.elapsed().as_secs_f64() * 1000.0);
+    benchmark_image_embeddings(&embedder, Path::new(&args[2]), &args[3..])
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn bench_image(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 3, "benchimage expects an image path");
+    let started = Instant::now();
+    let model = load_pooled_model(assets)?;
+    println!("model_load_ms: {:.2}", started.elapsed().as_secs_f64() * 1000.0);
+    benchmark_pooled_image_embeddings(&model, Path::new(&args[2]), &args[3..])
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn print_image_embedding(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() == 3, "image expects an image path");
+    let embedder = load_embedder(assets)?;
+    print_embedding(&embedder.embed_image_path(&args[2])?)
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn print_image_embedding(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() == 3, "image expects an image path");
+    let model = load_pooled_model(assets)?;
+    let image = witchcraft::mobileclip2::load_image(Path::new(&args[2]), model.image_size())?;
+    let image = image.unsqueeze(0)?.to_device(model.device())?;
+    // Present the pooled vector in the (1, tokens, dim) layout print_embedding expects.
+    print_embedding(&model.embed_images(&image)?.unsqueeze(1)?)
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn score_image_against_text(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 4, "scoreimage expects <path> <text>...");
+    let embedder = load_embedder(assets)?;
+    let image = embedder.embed_image_path(&args[2])?.squeeze(0)?;
+    for text in &args[3..] {
+        let text_embedding = embedder.embed_text_pooled(text)?.squeeze(0)?.squeeze(0)?;
+        println!(
+            "`{text}': score={}",
+            cosine_similarity(&image.squeeze(0)?, &text_embedding)?
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn score_image_against_text(args: &[String], assets: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 4, "scoreimage expects <path> <text>...");
+    let model = load_pooled_model(assets)?;
+    let image = witchcraft::mobileclip2::load_image(Path::new(&args[2]), model.image_size())?;
+    let image = image.unsqueeze(0)?.to_device(model.device())?;
+    let image = model.embed_images(&image)?; // (1, 512)
+    for text in &args[3..] {
+        let text_embedding = model.embed_text(text)?;
+        println!(
+            "`{text}': score={}",
+            cosine_similarity(&image, &text_embedding)?
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "mobileclip2", not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
+fn query_image(args: &[String], assets: &Path, db_name: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        args.len() == 3 || (args.len() == 4 && args[2] == "-d"),
+        "queryimage expects [-d] <path>"
+    );
+    let display_images = args[2] == "-d";
+    let image_path = if display_images { &args[3] } else { &args[2] };
+    let embedder = load_embedder(assets)?;
+    let db = DB::new_reader(db_name.to_path_buf())?;
+    validate_semantic_search(&db, Some(&embedder))?;
+    let query = embedder.embed_image_path(image_path)?.squeeze(0)?;
+    witchcraft::reset_bucket_io_counters();
+    let results = witchcraft::search_embeddings(&db, &query, None, 0.0, 10, None, false)?;
+    let image_paths = print_search_results(results);
+    witchcraft::log_bucket_io_counters();
+    if display_images {
+        display_image_grid(&image_paths);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "mobileclip2", any(feature = "modernbert", feature = "modernbert-quantized")))]
+fn query_image(_args: &[String], _assets: &Path, _db_name: &Path) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "queryimage searches XTR-style image vectors in the text index and is unavailable in \
+         combined ModernBERT builds; run `clipquery -d <text>` or `clipindex` + nearest neighbors \
+         for pooled MobileCLIP2 image search"
+    );
+}
+
 pub fn run(args: &[String], assets: &Path, db_name: &Path) -> Result<bool> {
     let Some(command) = args.get(1).map(String::as_str) else {
         return Ok(false);
@@ -557,54 +732,8 @@ pub fn run(args: &[String], assets: &Path, db_name: &Path) -> Result<bool> {
             let tags = witchcraft::image_tags::extract(Path::new(&args[2]), assets)?;
             println!("{}", serde_json::to_string_pretty(&tags)?);
         },
-        "embedimage" => {
-            anyhow::ensure!(args.len() == 3 || args.len() == 4, "embedimage expects [rowid] <path>");
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            let mut db = DB::new_fast(db_name.to_path_buf())?;
-            let (rowid, count) = if args.len() == 3 {
-                witchcraft::cache_image_embeddings_auto(&mut db, &embedder, Path::new(&args[2]))?
-            } else {
-                let rowid = args[2].parse::<u64>()?;
-                let count = witchcraft::cache_image_embeddings(&db, &embedder, rowid, Path::new(&args[3]))?;
-                (rowid, count)
-            };
-            println!("embedded {count} image vectors for rowid {rowid}");
-        },
-        "embedimages" => {
-            anyhow::ensure!(
-                args.len() >= 3,
-                "embedimages expects [--force] <directory>..."
-            );
-            let (force, directories) = if args[2] == "--force" {
-                anyhow::ensure!(args.len() >= 4, "embedimages expects a directory after --force");
-                (true, &args[3..])
-            } else {
-                (false, &args[2..])
-            };
-            let directories = directories.iter().map(PathBuf::from).collect::<Vec<_>>();
-            let paths = image_paths_in_directories(&directories)?;
-            anyhow::ensure!(!paths.is_empty(), "no supported images found under the supplied directories");
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            let mut db = DB::new_fast(db_name.to_path_buf())?;
-            let results = witchcraft::cache_image_embeddings_auto_many(
-                &mut db,
-                &embedder,
-                &paths,
-                force,
-                |path, rowid, count| {
-                    println!("rowid {rowid}: {count} vectors for {}", path.display());
-                },
-            )?;
-            let vector_count = results.iter().map(|(_, count)| count).sum::<usize>();
-            let skipped = paths.len() - results.len();
-            println!(
-                "embedded or enriched {} images as {vector_count} vectors, skipped {skipped}; run `{} index` to index them",
-                results.len(),
-                args[0]
-            );
-        },
+        "embedimage" => embed_image_into_index(args, assets, db_name)?,
+        "embedimages" => embed_images_into_index(args, assets, db_name)?,
         "clipregister" => {
             anyhow::ensure!(
                 args.len() >= 3,
@@ -679,20 +808,8 @@ pub fn run(args: &[String], assets: &Path, db_name: &Path) -> Result<bool> {
                 display_image_grid(&image_paths);
             }
         },
-        "image" => {
-            anyhow::ensure!(args.len() == 3, "image expects an image path");
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            print_embedding(&embedder.embed_image_path(&args[2])?)?;
-        },
-        "benchimage" => {
-            anyhow::ensure!(args.len() >= 3, "benchimage expects an image path");
-            let device = witchcraft::make_device();
-            let started = Instant::now();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            println!("model_load_ms: {:.2}", started.elapsed().as_secs_f64() * 1000.0);
-            benchmark_image_embeddings(&embedder, Path::new(&args[2]), &args[3..])?;
-        },
+        "image" => print_image_embedding(args, assets)?,
+        "benchimage" => bench_image(args, assets)?,
         "benchclipimage" => {
             anyhow::ensure!(args.len() >= 3, "benchclipimage expects an image path");
             let fallback_device = witchcraft::make_device();
@@ -702,47 +819,8 @@ pub fn run(args: &[String], assets: &Path, db_name: &Path) -> Result<bool> {
             println!("model_load_ms: {:.2}", started.elapsed().as_secs_f64() * 1000.0);
             benchmark_pooled_image_embeddings(&model, Path::new(&args[2]), &args[3..])?;
         },
-        "scoreimage" => {
-            anyhow::ensure!(args.len() >= 4, "scoreimage expects <path> <text>...");
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            let image = embedder.embed_image_path(&args[2])?.squeeze(0)?;
-            for text in &args[3..] {
-                #[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-                {
-                    let query = embedder.embed_query(text)?.0.squeeze(0)?;
-                    println!("`{text}': score={}", maxsim_similarity(&query, &image)?);
-                }
-                #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
-                {
-                    let text_embedding = embedder.embed_text_pooled(text)?.squeeze(0)?.squeeze(0)?;
-                    println!(
-                        "`{text}': score={}",
-                        cosine_similarity(&image.squeeze(0)?, &text_embedding)?
-                    );
-                }
-            }
-        },
-        "queryimage" => {
-            anyhow::ensure!(
-                args.len() == 3 || (args.len() == 4 && args[2] == "-d"),
-                "queryimage expects [-d] <path>"
-            );
-            let display_images = args[2] == "-d";
-            let image_path = if display_images { &args[3] } else { &args[2] };
-            let device = witchcraft::make_device();
-            let embedder = witchcraft::Embedder::new(&device, assets)?;
-            let db = DB::new_reader(db_name.to_path_buf())?;
-            validate_semantic_search(&db, Some(&embedder))?;
-            let query = embedder.embed_image_path(image_path)?.squeeze(0)?;
-            witchcraft::reset_bucket_io_counters();
-            let results = witchcraft::search_embeddings(&db, &query, None, 0.0, 10, None, false)?;
-            let image_paths = print_search_results(results);
-            witchcraft::log_bucket_io_counters();
-            if display_images {
-                display_image_grid(&image_paths);
-            }
-        },
+        "scoreimage" => score_image_against_text(args, assets)?,
+        "queryimage" => query_image(args, assets, db_name)?,
         _ => return Ok(false),
     }
     Ok(true)

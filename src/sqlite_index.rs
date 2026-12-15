@@ -14,7 +14,7 @@ use crate::{
 };
 #[cfg(all(
     feature = "mobileclip2",
-    any(feature = "modernbert", feature = "modernbert-quantized")
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
 ))]
 use crate::compute_cached_embeddings;
 use anyhow::Result;
@@ -1288,7 +1288,10 @@ pub fn embed_chunks(db: &DB, embedder: &Embedder, limit: Option<usize>) -> Resul
     embed_chunks_with_cache(db, embedder, &cache, limit)
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn image_tags_for_path(
     path: &std::path::Path,
     assets: &std::path::Path,
@@ -1313,7 +1316,10 @@ fn canonical_image_path(path: &std::path::Path) -> std::path::PathBuf {
     crate::normalize_image_path(&path)
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn update_image_metadata(
     db: &DB,
     rowid: u64,
@@ -1329,7 +1335,7 @@ fn update_image_metadata(
 
 #[cfg(all(
     feature = "mobileclip2",
-    any(feature = "modernbert", feature = "modernbert-quantized")
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
 ))]
 fn add_image_tag_embeddings(
     embedder: &Embedder,
@@ -1359,21 +1365,12 @@ fn add_image_tag_embeddings(
     })
 }
 
+/// Cache a document's image vectors under its existing content hash so the under its existing content hash so the
+/// regular indexing and search pipelines treat them like text token vectors.
 #[cfg(all(
     feature = "mobileclip2",
     not(any(feature = "modernbert", feature = "modernbert-quantized"))
 ))]
-fn add_image_tag_embeddings(
-    _embedder: &Embedder,
-    image: CachedEmbeddings,
-    _tags: &crate::image_tags::ImageTags,
-) -> Result<CachedEmbeddings> {
-    Ok(image)
-}
-
-/// Cache a document's image vectors under its existing content hash so the
-/// regular indexing and search pipelines treat them like text token vectors.
-#[cfg(feature = "mobileclip2")]
 pub fn cache_image_embeddings(
     db: &DB,
     embedder: &Embedder,
@@ -1393,7 +1390,10 @@ pub fn cache_image_embeddings(
 
 /// Register an image as a document using the database's normal rowid allocator,
 /// then cache its vectors. Re-embedding the same canonical path reuses its rowid.
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 pub fn cache_image_embeddings_auto(
     db: &mut DB,
     embedder: &Embedder,
@@ -1408,7 +1408,10 @@ pub fn cache_image_embeddings_auto(
 /// Encode and cache several images using batched vision-model forward passes.
 /// The returned rowids follow the input path order. This does not update the
 /// semantic index; call `index_chunks` once after embedding the desired batch.
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 pub fn cache_image_embeddings_auto_many<F>(
     db: &mut DB,
     embedder: &Embedder,
@@ -1642,7 +1645,10 @@ fn cache_precomputed_embeddings(
 }
 
 /// Store already-computed image vectors in the regular SQLite embedding cache.
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 pub fn cache_precomputed_image_embeddings_auto(
     db: &mut DB,
     path: &std::path::Path,
@@ -1657,7 +1663,10 @@ pub fn cache_precomputed_image_embeddings_auto(
     )
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn image_document_has_tags(db: &DB, rowid: u64) -> Result<bool> {
     let version = db
         .query("SELECT json_extract(metadata, '$.image.version') FROM document WHERE rowid = ?1")?
@@ -1668,7 +1677,10 @@ fn image_document_has_tags(db: &DB, rowid: u64) -> Result<bool> {
     Ok(version >= 1)
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn enrich_existing_image_tags(
     db: &DB,
     embedder: &Embedder,
@@ -1689,7 +1701,10 @@ fn enrich_existing_image_tags(
     Ok(count)
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn cache_image_embeddings_auto_from_output(
     db: &mut DB,
     path: &std::path::Path,
@@ -1705,7 +1720,10 @@ fn cache_image_embeddings_auto_from_output(
     Ok((rowid, count))
 }
 
-#[cfg(feature = "mobileclip2")]
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 fn ensure_image_document(
     db: &DB,
     rowid: u64,

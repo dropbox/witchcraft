@@ -149,12 +149,20 @@ pub use sqlite_index::{
     semantic_index_unavailable_reason,
 };
 #[cfg(all(feature = "sqlite", feature = "mobileclip2"))]
+#[cfg(all(feature = "sqlite", feature = "mobileclip2"))]
+pub use sqlite_index::{
+    cache_precomputed_image_embeddings, cache_precomputed_l2_int8_image_embeddings,
+    cached_document_embedding_tensor, cached_image_rowid,
+    register_image_document_auto, update_registered_image_tags,
+};
+#[cfg(all(
+    feature = "sqlite",
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 pub use sqlite_index::{
     cache_image_embeddings, cache_image_embeddings_auto, cache_image_embeddings_auto_many,
-    cache_precomputed_image_embeddings, cache_precomputed_image_embeddings_auto,
-    cache_precomputed_l2_int8_image_embeddings, cached_document_embedding_tensor,
-    cached_image_rowid,
-    register_image_document_auto, update_registered_image_tags,
+    cache_precomputed_image_embeddings_auto,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use sqlite_index::fts5_query;
@@ -3497,10 +3505,12 @@ pub fn compute_cached_embeddings(
 
 /// Encode an image into the same packed cache format used by text documents.
 ///
-/// Combined MobileCLIP2/ModernBERT builds produce normalized 96d patch vectors,
-/// ready for the regular XTR indexing pipeline. The current residual adapter
-/// retains all configured image tokens.
-#[cfg(feature = "mobileclip2")]
+/// Images produce normalized pooled MobileCLIP2 512d vectors, matching the
+/// text-query space of the standalone MobileCLIP2 encoder.
+#[cfg(all(
+    feature = "mobileclip2",
+    not(any(feature = "modernbert", feature = "modernbert-quantized"))
+))]
 pub fn compute_cached_image_embeddings<P: AsRef<Path>>(
     embedder: &Embedder,
     path: P,
@@ -4590,18 +4600,14 @@ fn token_counts_use_utf8_byte_offsets() {
     assert_eq!(counts, vec![2, 1]);
 }
 
-#[cfg(all(
-    test,
-    feature = "mobileclip2",
-    any(feature = "modernbert", feature = "modernbert-quantized")
-))]
+#[cfg(all(test, feature = "mobileclip2"))]
 #[test]
-fn image_embeddings_use_one_xtr_document() {
-    let output = Tensor::zeros((1, 256, 96), DType::F32, &Device::Cpu).unwrap();
+fn image_embeddings_use_one_pooled_document() {
+    let output = Tensor::zeros((1, 1, 512), DType::F32, &Device::Cpu).unwrap();
     let cached = cached_image_embeddings_from_output(output).unwrap();
-    assert_eq!(dim_from_model_id(&cached.model), 96);
-    assert_eq!(cached.counts, "i256");
-    assert_eq!(cached.embedding_count, 256);
+    assert_eq!(dim_from_model_id(&cached.model), 512);
+    assert_eq!(cached.counts, "i1");
+    assert_eq!(cached.embedding_count, 1);
 }
 
 #[test]

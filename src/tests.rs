@@ -9,7 +9,6 @@ mod tests {
     use test_log::test;
     use uuid::Uuid;
 
-<<<<<<< HEAD
     #[cfg(all(
         any(feature = "modernbert", feature = "modernbert-quantized"),
         not(feature = "embed-assets")

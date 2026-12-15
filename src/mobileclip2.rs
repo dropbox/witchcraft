@@ -1,15 +1,11 @@
 //! MobileCLIP2-S0 image and text encoder using Candle.
 
 use std::io::{BufReader, Error, Read, Seek, SeekFrom};
-use std::path::Path;
-#[cfg(not(feature = "embed-assets"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "modernbert-quantized")]
 use candle_core::quantized::gguf_file;
 use candle_core::{DType, Device, Module, Result, Tensor};
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-use candle_nn::{layer_norm, linear, linear_no_bias, LayerNorm};
 use candle_nn::{Linear, VarBuilder};
 use candle_transformers::models::fastvit;
 use candle_transformers::models::openclip::text_model;
@@ -35,25 +31,36 @@ embed_asset!(pub CONFIG, "mobileclip2-config.json");
 embed_asset!(pub TOKENIZER, "mobileclip2-tokenizer.json");
 #[cfg(all(feature = "embed-assets", not(feature = "modernbert-quantized")))]
 embed_asset!(pub MODEL, "mobileclip2.safetensors");
-#[cfg(feature = "modernbert")]
-embed_asset!(pub XTR_ADAPTER, "mobileclip2-xtr.safetensors");
-#[cfg(feature = "modernbert-quantized")]
+#[cfg(all(feature = "modernbert-quantized", feature = "mobileclip2"))]
 embed_asset!(pub QUANTIZED_MODEL, "mobileclip2.gguf");
-#[cfg(feature = "modernbert-quantized")]
-embed_asset!(pub QUANTIZED_XTR_ADAPTER, "mobileclip2-xtr.gguf");
 
 const DEFAULT_CONTEXT_LENGTH: usize = 77;
 const DEFAULT_EMBED_DIM: usize = 512;
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-const XTR_IMAGE_SIZE: usize = 512;
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-const GATED_XTR_IMAGE_TOKENS: usize = 64;
 const DEFAULT_TEXT_WIDTH: usize = 512;
 const DEFAULT_TEXT_HEADS: usize = 8;
 const DEFAULT_TEXT_LAYERS: usize = 12;
 const DEFAULT_VOCAB_SIZE: usize = 49408;
 const STOCK_WEIGHTS: &str = "mobileclip2-stock.safetensors";
+const WEIGHTS: &str = "mobileclip2.safetensors";
 const STOCK_TOKENIZER: &str = "mobileclip2-tokenizer.json";
+
+/// Prefer `mobileclip2.safetensors` (as produced by `make mobileclip2-assets`)
+/// and fall back to the untouched stock download.
+fn mobileclip2_weights_path(assets: &Path) -> Result<PathBuf> {
+    let preferred = assets.join(WEIGHTS);
+    if preferred.is_file() {
+        return Ok(preferred);
+    }
+    let stock = assets.join(STOCK_WEIGHTS);
+    if stock.is_file() {
+        return Ok(stock);
+    }
+    Err(Error::other(format!(
+        "missing MobileCLIP2 weights {}; run `make mobileclip2-assets`",
+        preferred.display()
+    ))
+    .into())
+}
 
 #[cfg(not(feature = "embed-assets"))]
 const CONFIG_ENV: &str = "WARP_MOBILECLIP2_CONFIG";
@@ -62,7 +69,7 @@ const CONFIG_ENV: &str = "WARP_MOBILECLIP2_CONFIG";
     not(any(feature = "modernbert", feature = "modernbert-quantized"))
 ))]
 const TOKENIZER_ENV: &str = "WARP_MOBILECLIP2_TOKENIZER";
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 const WEIGHTS_ENV: &str = "WARP_MOBILECLIP2_WEIGHTS";
 
 #[cfg(not(feature = "embed-assets"))]
@@ -72,9 +79,9 @@ const CONFIG_CANDIDATES: &[&str] = &["mobileclip2-config.json", "open_clip_confi
     not(any(feature = "modernbert", feature = "modernbert-quantized"))
 ))]
 const TOKENIZER_CANDIDATES: &[&str] = &["mobileclip2-tokenizer.json", "open_clip_tokenizer.json"];
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 const SAFETENSOR_CANDIDATES: &[&str] = &["mobileclip2.safetensors", "open_clip_model.safetensors"];
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 const PTH_CANDIDATES: &[&str] = &["mobileclip2_s0.pt", "open_clip_pytorch_model.bin"];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -214,378 +221,37 @@ pub struct T5EncoderModel {
     device: Device,
 }
 
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-#[derive(Clone, Debug)]
-struct MlpImageAdapter {
-    norm: LayerNorm,
-    fc1: Linear,
-    fc2: Linear,
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-impl MlpImageAdapter {
-    fn load(vb: VarBuilder, hidden: usize) -> Result<Self> {
-        Ok(Self {
-            norm: layer_norm(512, 1e-5, vb.pp(0))?,
-            fc1: linear(512, hidden, vb.pp(1))?,
-            fc2: linear_no_bias(hidden, 96, vb.pp(3))?,
-        })
-    }
-
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
-        self.fc2
-            .forward(&self.fc1.forward(&self.norm.forward(xs)?)?.gelu_erf()?)
-    }
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-#[derive(Clone, Debug)]
-enum XtrImageAdapter {
-    Gated {
-        mlp: MlpImageAdapter,
-        token_gate_norm: LayerNorm,
-        token_gate: Linear,
-        keep_tokens: usize,
-    },
-    Residual {
-        base: MlpImageAdapter,
-        residual: MlpImageAdapter,
-        scale: f64,
-    },
-    ResidualGated {
-        base: MlpImageAdapter,
-        residual: MlpImageAdapter,
-        scale: f64,
-        token_gate_norm: LayerNorm,
-        token_gate: Linear,
-        keep_tokens: usize,
-        output_scale: Option<Tensor>,
-        output_bias: Option<Tensor>,
-    },
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-fn normalize_xtr_vectors(xs: &Tensor) -> Result<Tensor> {
-    xs.broadcast_div(&xs.sqr()?.sum_keepdim(2)?.sqrt()?)
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-impl XtrImageAdapter {
-    fn load(
-        vb: VarBuilder,
-        adapter_type: &str,
-        residual_scale: Option<f64>,
-        image_tokens: Option<usize>,
-        has_output_scale: bool,
-        has_output_bias: bool,
-    ) -> Result<Self> {
-        match adapter_type {
-            "gated_mlp" => Ok(Self::Gated {
-                mlp: MlpImageAdapter::load(vb.pp("net"), 256)?,
-                token_gate_norm: layer_norm(512, 1e-5, vb.pp("token_gate_norm"))?,
-                token_gate: linear(512, 1, vb.pp("token_gate"))?,
-                keep_tokens: image_tokens.unwrap_or(GATED_XTR_IMAGE_TOKENS),
-            }),
-            "residual_mlp" => Ok(Self::Residual {
-                base: MlpImageAdapter::load(vb.pp("base.net"), 256)?,
-                residual: MlpImageAdapter::load(vb.pp("residual"), 128)?,
-                scale: residual_scale.ok_or_else(|| {
-                    Error::other("residual MobileCLIP2 XTR asset lacks residual_scale metadata")
-                })?,
-            }),
-            "residual_gated_mlp" => Ok(Self::ResidualGated {
-                base: MlpImageAdapter::load(vb.pp("base.net"), 256)?,
-                residual: MlpImageAdapter::load(vb.pp("residual"), 128)?,
-                scale: residual_scale.ok_or_else(|| {
-                    Error::other("residual MobileCLIP2 XTR asset lacks residual_scale metadata")
-                })?,
-                token_gate_norm: layer_norm(512, 1e-5, vb.pp("token_gate_norm"))?,
-                token_gate: linear(512, 1, vb.pp("token_gate"))?,
-                keep_tokens: image_tokens.ok_or_else(|| {
-                    Error::other("gated MobileCLIP2 XTR asset lacks image_tokens metadata")
-                })?,
-                output_scale: if has_output_scale {
-                    Some(vb.get(96, "output_scale")?)
-                } else {
-                    None
-                },
-                output_bias: if has_output_bias {
-                    Some(vb.get(96, "output_bias")?)
-                } else {
-                    None
-                },
-            }),
-            other => Err(Error::other(format!(
-                "unsupported MobileCLIP2 XTR adapter type `{other}`"
-            ))
-            .into()),
-        }
-    }
-
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
-        match self {
-            Self::Gated {
-                mlp,
-                token_gate_norm,
-                token_gate,
-                keep_tokens,
-            } => {
-                let xs = select_gated_tokens(
-                    xs,
-                    token_gate_norm,
-                    token_gate,
-                    *keep_tokens,
-                )?;
-                mlp.forward(&xs)
-            }
-            Self::Residual {
-                base,
-                residual,
-                scale,
-            } => {
-                let base = normalize_xtr_vectors(&base.forward(xs)?)?;
-                base.broadcast_add(&(residual.forward(xs)? * *scale)?)
-            }
-            Self::ResidualGated {
-                base,
-                residual,
-                scale,
-                token_gate_norm,
-                token_gate,
-                keep_tokens,
-                output_scale,
-                output_bias,
-            } => {
-                let xs = select_gated_tokens(
-                    xs,
-                    token_gate_norm,
-                    token_gate,
-                    *keep_tokens,
-                )?;
-                let base = normalize_xtr_vectors(&base.forward(&xs)?)?;
-                let mut output = base.broadcast_add(&(residual.forward(&xs)? * *scale)?)?;
-                if let Some(scale) = output_scale {
-                    output = output.broadcast_mul(scale)?;
-                }
-                match output_bias {
-                    Some(bias) => output.broadcast_add(bias),
-                    None => Ok(output),
-                }
-            }
-        }
-    }
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-fn select_gated_tokens(
-    xs: &Tensor,
-    token_gate_norm: &LayerNorm,
-    token_gate: &Linear,
-    keep_tokens: usize,
-) -> Result<Tensor> {
-    let xs = xs.contiguous()?;
-    let (batch, tokens, width) = xs.dims3()?;
-    let keep = keep_tokens.min(tokens);
-    let gate_logits = token_gate
-        .forward(&token_gate_norm.forward(&xs)?)?
-        .squeeze(2)?;
-    let indices = gate_logits
-        .contiguous()?
-        .arg_sort_last_dim(false)?
-        .narrow(1, 0, keep)?
-        .unsqueeze(2)?
-        .broadcast_as((batch, keep, width))?
-        .contiguous()?;
-    xs.gather(&indices, 1)
-}
-
-/// MobileCLIP2 vision tower followed by the trained ModernBERT-XTR adapter.
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-#[derive(Clone, Debug)]
-pub struct XtrImageEncoder {
-    vision_model: ProfiledFastVit,
-    adapter: XtrImageAdapter,
-    adapter_device: Device,
-    image_size: usize,
-    device: Device,
-}
-
-#[cfg(any(feature = "modernbert", feature = "modernbert-quantized"))]
-impl XtrImageEncoder {
-    pub fn load(device: &Device, assets: &Path) -> Result<Self> {
-        let config = load_config(assets)?;
-        let vision_config = config.vision_model_config()?;
-        let mobileclip_vb = load_xtr_weights(device, assets)?;
-        let vision_model = ProfiledFastVit::new(
-            &vision_config,
-            config.embed_dim,
-            mobileclip_vb.pp("visual.trunk"),
-        )?;
-        #[cfg(any(
-            all(feature = "neso-d3d12", target_os = "windows"),
-            all(feature = "neso-metal", target_os = "macos", target_arch = "x86_64")
-        ))]
-        let adapter_device = if matches!(device, Device::D3D12(_) | Device::Metal(_)) {
-            Device::Cpu
-        } else {
-            device.clone()
-        };
-        #[cfg(not(any(
-            all(feature = "neso-d3d12", target_os = "windows"),
-            all(feature = "neso-metal", target_os = "macos", target_arch = "x86_64")
-        )))]
-        let adapter_device = device.clone();
-
-        #[cfg(feature = "modernbert")]
-        let (
-            adapter_vb,
-            adapter_type,
-            residual_scale,
-            image_tokens,
-            has_output_scale,
-            has_output_bias,
-        ) = {
-            let adapter_bytes = XTR_ADAPTER
-                .bytes(assets)
-                .map_err(|_| Error::other("failed to read mobileclip2-xtr.safetensors"))?;
-            let tensors = safetensors::SafeTensors::deserialize(&adapter_bytes)
-                .map_err(|e| Error::other(format!("invalid MobileCLIP2 XTR asset: {e}")))?;
-            let (_, header) = safetensors::SafeTensors::read_metadata(&adapter_bytes)
-                .map_err(|e| Error::other(format!("invalid MobileCLIP2 XTR metadata: {e}")))?;
-            let metadata = header.metadata().as_ref();
-            let adapter_type = metadata
-                .and_then(|values| values.get("adapter_type"))
-                .map(String::as_str)
-                .unwrap_or_else(|| {
-                    if tensors.names().contains(&"base.net.0.weight") {
-                        "residual_mlp"
-                    } else {
-                        "gated_mlp"
-                    }
-                });
-            let residual_scale = metadata
-                .and_then(|values| values.get("residual_scale"))
-                .map(|value| value.parse::<f64>())
-                .transpose()
-                .map_err(|e| Error::other(format!("invalid residual_scale metadata: {e}")))?;
-            let image_tokens = metadata
-                .and_then(|values| values.get("image_tokens"))
-                .map(|value| value.parse::<usize>())
-                .transpose()
-                .map_err(|e| Error::other(format!("invalid image_tokens metadata: {e}")))?;
-            let has_output_scale = tensors.names().contains(&"output_scale");
-            let has_output_bias = tensors.names().contains(&"output_bias");
-            let adapter_vb =
-                VarBuilder::from_buffered_safetensors(
-                    adapter_bytes.to_vec(),
-                    DType::F32,
-                    &adapter_device,
-                )?;
-            (
-                adapter_vb,
-                adapter_type.to_string(),
-                residual_scale,
-                image_tokens,
-                has_output_scale,
-                has_output_bias,
-            )
-        };
-
-        #[cfg(feature = "modernbert-quantized")]
-        let (
-            adapter_vb,
-            adapter_type,
-            residual_scale,
-            image_tokens,
-            has_output_scale,
-            has_output_bias,
-        ) = {
-            let adapter_bytes = QUANTIZED_XTR_ADAPTER
-                .bytes(assets)
-                .map_err(|_| Error::other("failed to read mobileclip2-xtr.gguf"))?;
-            let (adapter_vb, metadata) = load_gguf_weights(adapter_bytes, &adapter_device)?;
-            let adapter_type = gguf_string(&metadata, "adapter_type").unwrap_or_else(|| {
-                if adapter_vb.contains_tensor("base.net.0.weight") {
-                    "residual_mlp"
-                } else {
-                    "gated_mlp"
-                }
-            });
-            let residual_scale = gguf_string(&metadata, "residual_scale")
-                .map(str::parse::<f64>)
-                .transpose()
-                .map_err(|e| Error::other(format!("invalid residual_scale metadata: {e}")))?;
-            let image_tokens = gguf_string(&metadata, "image_tokens")
-                .map(str::parse::<usize>)
-                .transpose()
-                .map_err(|e| Error::other(format!("invalid image_tokens metadata: {e}")))?;
-            let has_output_scale = adapter_vb.contains_tensor("output_scale");
-            let has_output_bias = adapter_vb.contains_tensor("output_bias");
-            (
-                adapter_vb,
-                adapter_type.to_string(),
-                residual_scale,
-                image_tokens,
-                has_output_scale,
-                has_output_bias,
-            )
-        };
-
-        let adapter = XtrImageAdapter::load(
-            adapter_vb,
-            &adapter_type,
-            residual_scale,
-            image_tokens,
-            has_output_scale,
-            has_output_bias,
-        )?;
-        Ok(Self {
-            vision_model,
-            adapter,
-            adapter_device,
-            image_size: XTR_IMAGE_SIZE,
-            device: device.clone(),
-        })
-    }
-
-    /// Return normalized-ready 96d patch vectors for a 512x512 image.
-    /// Gated assets keep the token count recorded in their metadata.
-    pub fn forward(&self, pixel_values: &Tensor) -> Result<Tensor> {
-        let patches = self
-            .vision_model
-            .forward_patches(pixel_values)?
-            .to_device(&self.adapter_device)?;
-        self.adapter.forward(&patches)
-    }
-
-    pub fn forward_profiled(&self, pixel_values: &Tensor) -> Result<(Tensor, ImageProfile)> {
-        let (patches, mut profile) = self.vision_model.forward_patches_profiled(pixel_values)?;
-        self.device.synchronize()?;
-        let started = std::time::Instant::now();
-        let output = self
-            .adapter
-            .forward(&patches.to_device(&self.adapter_device)?)?;
-        self.adapter_device.synchronize()?;
-        profile.record("xtr_adapter", started.elapsed(), output.dims().to_vec());
-        Ok((output, profile))
-    }
-
-    pub fn image_size(&self) -> usize {
-        self.image_size
-    }
-
-    pub fn device(&self) -> &Device {
-        &self.device
-    }
+/// Build the image-trunk `VarBuilder` for quantized builds.
+///
+/// Quantized builds take the vision tower from `mobileclip2.gguf`, which is
+/// quantized and dequantizes/uploads cleanly on GPU devices. The fp32
+/// safetensors file keeps serving the text tower; non-quantized builds simply
+/// reuse the fp32 weights throughout.
+#[cfg(all(feature = "modernbert-quantized", feature = "mobileclip2"))]
+fn load_image_trunk_vb(device: &Device, assets: &Path) -> candle_core::Result<VarBuilder<'static>> {
+    let bytes = QUANTIZED_MODEL
+        .bytes(assets)
+        .map_err(|_| Error::other("failed to read mobileclip2.gguf"))?;
+    load_gguf_weights(bytes, device).map(|(vb, _)| vb)
 }
 
 impl T5EncoderModel {
+    /// The text tower and vision trunk come from the same fp32 weights for
+    /// non-quantized builds; combined quantized builds use a separate
+    /// `load_with_vision` call instead.
+    #[cfg(not(any(feature = "modernbert", feature = "modernbert-quantized")))]
     fn load(vb: VarBuilder, cfg: &Config) -> Result<Self> {
+        Self::load_with_vision(vb.clone(), vb, cfg)
+    }
+
+    /// `vision_vb` may come from a different source than the text weights:
+    /// quantized builds take the vision trunk from `mobileclip2.gguf`.
+    fn load_with_vision(vb: VarBuilder, vision_vb: VarBuilder, cfg: &Config) -> Result<Self> {
         let text_config = cfg.text_model_config();
         let text_model = text_model::OpenClipTextTransformer::new(vb.pp("text"), &text_config)?;
         let vision_config = cfg.vision_model_config()?;
         let vision_model =
-            ProfiledFastVit::new(&vision_config, cfg.embed_dim, vb.pp("visual.trunk"))?;
+            ProfiledFastVit::new(&vision_config, cfg.embed_dim, vision_vb.pp("visual.trunk"))?;
         let text_projection = vb.get(
             (text_config.embed_dim, text_config.projection_dim),
             "text.text_projection",
@@ -658,22 +324,23 @@ impl StockMobileClip2 {
         let tokenizer_path = assets.join(STOCK_TOKENIZER);
         let tokenizer = Tokenizer::from_file(&tokenizer_path).map_err(|error| {
             Error::other(format!(
-                "failed to load stock MobileCLIP2 tokenizer {}: {error}",
+                "failed to load MobileCLIP2 tokenizer {}: {error}",
                 tokenizer_path.display()
             ))
         })?;
-        let weights_path = assets.join(STOCK_WEIGHTS);
-        if !weights_path.is_file() {
-            return Err(Error::other(format!(
-                "missing stock MobileCLIP2 weights {}; run `make mobileclip2-stock-assets`",
-                weights_path.display()
-            ))
-            .into());
-        }
+        let weights_path = mobileclip2_weights_path(assets)?;
         let vb = unsafe {
             VarBuilder::from_mmaped_safetensors(&[weights_path], DType::F32, device)?
         };
-        let model = T5EncoderModel::load(vb, &config)?;
+        // Quantized builds take the vision trunk from mobileclip2.gguf and keep
+        // the fp32 file for the text tower; other builds reuse the fp32 trunk.
+        let model = {
+            #[cfg(feature = "modernbert-quantized")]
+            let vision_vb = load_image_trunk_vb(device, assets)?;
+            #[cfg(not(feature = "modernbert-quantized"))]
+            let vision_vb = vb.clone();
+            T5EncoderModel::load_with_vision(vb, vision_vb, &config)?
+        };
         Ok(Self { tokenizer, model })
     }
 
@@ -798,17 +465,6 @@ impl T5ModelBuilder {
 }
 
 #[cfg(feature = "modernbert-quantized")]
-fn gguf_string<'a>(
-    metadata: &'a std::collections::HashMap<String, gguf_file::Value>,
-    key: &str,
-) -> Option<&'a str> {
-    match metadata.get(key) {
-        Some(gguf_file::Value::String(value)) => Some(value),
-        _ => None,
-    }
-}
-
-#[cfg(feature = "modernbert-quantized")]
 fn load_gguf_weights(
     bytes: &[u8],
     device: &Device,
@@ -839,18 +495,6 @@ fn load_gguf_weights(
     ))
 }
 
-#[cfg(feature = "modernbert-quantized")]
-fn load_xtr_weights(device: &Device, assets: &Path) -> candle_core::Result<VarBuilder<'static>> {
-    let bytes = QUANTIZED_MODEL
-        .bytes(assets)
-        .map_err(|_| Error::other("failed to read mobileclip2.gguf"))?;
-    load_gguf_weights(bytes, device).map(|(vb, _)| vb)
-}
-
-#[cfg(feature = "modernbert")]
-fn load_xtr_weights(device: &Device, assets: &Path) -> candle_core::Result<VarBuilder<'static>> {
-    load_weights(device, assets)
-}
 
 #[cfg(not(feature = "embed-assets"))]
 fn find_asset_path(env_var: &str, candidates: &[&str], assets: &Path) -> Option<PathBuf> {
@@ -883,7 +527,7 @@ fn load_weights(device: &Device, assets: &Path) -> candle_core::Result<VarBuilde
     VarBuilder::from_slice_safetensors(model_bytes, DType::F32, device)
 }
 
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 fn load_weights(device: &Device, assets: &Path) -> candle_core::Result<VarBuilder<'static>> {
     if let Some(path) = find_env_path(WEIGHTS_ENV) {
         return load_weight_path(path, device);
@@ -904,7 +548,7 @@ fn load_weights(device: &Device, assets: &Path) -> candle_core::Result<VarBuilde
     .into())
 }
 
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 fn load_weight_path(path: PathBuf, device: &Device) -> candle_core::Result<VarBuilder<'static>> {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("safetensors") => load_safetensors_path(path, device),
@@ -917,7 +561,7 @@ fn load_weight_path(path: PathBuf, device: &Device) -> candle_core::Result<VarBu
     }
 }
 
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 fn load_safetensors_path(
     path: PathBuf,
     device: &Device,
@@ -925,7 +569,7 @@ fn load_safetensors_path(
     unsafe { VarBuilder::from_mmaped_safetensors(&[path], DType::F32, device) }
 }
 
-#[cfg(all(not(feature = "embed-assets"), not(feature = "modernbert-quantized")))]
+#[cfg(all(not(feature = "embed-assets"), not(any(feature = "modernbert", feature = "modernbert-quantized"))))]
 fn load_pth_path(path: PathBuf, device: &Device) -> candle_core::Result<VarBuilder<'static>> {
     VarBuilder::from_pth(path, DType::F32, device)
 }
