@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 const DEFAULT_READ_TURN_WINDOW: usize = 20;
 const MAX_READ_SESSION_CHARS: usize = 32_000;
 const MAX_SEARCH_INTERACTION_CHARS: usize = 2_000;
-const VALID_SOURCES: &[&str] = &["gemini", "claude", "codex", "pi", "slack"];
+const VALID_SOURCES: &[&str] = &["gemini", "claude", "codex", "pi", "slack", "bookmarks"];
 
 #[derive(Debug, Clone)]
 pub enum ToolError {
@@ -33,15 +33,15 @@ pub fn list_tools() -> Value {
     json!({
         "tools": [
             {
-                "name": "search_ai_history",
-                "description": "Searches indexed historical AI pair-programming and Slack sessions (Gemini, Claude, Codex, Pi, Slack) in pickbrain.db. Run `pickbrain` or `pickbrain --watch` to keep the index fresh.",
+                "name": "search_knowledge",
+                "description": "Search the user's personal knowledge base for browser bookmarks, saved papers, AI coding sessions, and Slack conversations. Omit source when the user is unsure where they saw something. Use source 'bookmarks' to find saved links and papers by title or topic, including available arXiv and alphaXiv abstracts. Results include the saved URL as Session. Run `pickbrain` or `pickbrain --watch` to keep the index fresh.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Non-empty semantic search query." },
-                        "session_id": { "type": "string", "description": "Optional session ID, Slack channel name/ID, or Slack thread key (thr:...)." },
-                        "project": { "type": "string", "description": "Optional workspace directory basename filter (exact match, e.g. 'witchcraft'; see list_projects)." },
-                        "source": { "type": "string", "enum": ["gemini", "claude", "codex", "pi", "slack"] },
+                        "session_id": { "type": "string", "description": "Optional session ID, Slack channel name/ID, Slack thread key (thr:...), or saved bookmark URL." },
+                        "project": { "type": "string", "description": "Optional workspace directory basename or browser name (exact match, e.g. 'witchcraft' or 'Chrome'; see list_projects)." },
+                        "source": { "type": "string", "enum": VALID_SOURCES, "description": "Restrict search to one source. Use bookmarks for saved titles and available paper abstracts, not full page or paper text." },
                         "since": { "type": "string", "description": "Optional duration filter like '24h', '7d', '2w'" },
                         "limit": { "type": "integer", "description": "Maximum number of results to return (default: 5, 0 = unlimited)" }
                     },
@@ -50,11 +50,11 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "read_session",
-                "description": "Reads conversation turns from a specific session ID, Slack channel, or Slack thread (thr:...). Defaults to the first 20 turns when `turns` is omitted to conserve context tokens.",
+                "description": "Reads conversation turns from a session or Slack thread/channel. For a bookmark, pass the saved URL to retrieve its indexed title and available abstract. Defaults to the first 20 turns when `turns` is omitted to conserve context tokens.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "session_id": { "type": "string", "description": "Session ID, channel name/ID, or Slack thread key (thr:...)." },
+                        "session_id": { "type": "string", "description": "Session ID, channel name/ID, Slack thread key (thr:...), or saved bookmark URL." },
                         "turns": { "type": "string", "description": "Optional turn range like '7-9' or single turn '7' to conserve context tokens" },
                         "since": { "type": "string", "description": "Optional duration filter like '24h', '7d', '2w'" },
                         "include_thinking": { "type": "boolean", "description": "Include intermediate thinking blocks (default: false)" }
@@ -64,12 +64,12 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "list_projects",
-                "description": "Lists all indexed project directory basenames (and session counts) in pickbrain.db.",
+                "description": "Lists indexed projects and session counts. For bookmarks, projects are browser names and counts are distinct saved URLs.",
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
                 "name": "list_recent_sessions",
-                "description": "Lists the 20 most recently indexed AI sessions in pickbrain.db with a 150-character preview.",
+                "description": "Lists the 20 most recent indexed sessions and bookmarks in pickbrain.db with a 150-character preview.",
                 "inputSchema": { "type": "object", "properties": {} }
             }
         ]
@@ -99,7 +99,7 @@ fn extract_optional_string(
 pub fn parse_search_params(params: Option<&Value>) -> Result<SearchParams, ToolError> {
     let Some(obj) = params.and_then(|p| p.as_object()) else {
         return Err(ToolError::InvalidParams(
-            "Missing required arguments object for search_ai_history".to_string(),
+            "Missing required search arguments object".to_string(),
         ));
     };
 
@@ -480,7 +480,7 @@ pub fn handle_tool_call_typed(
     cache: &mut witchcraft::EmbeddingsCache,
 ) -> Result<Value, ToolError> {
     match name {
-        "search_ai_history" => {
+        "search_knowledge" | "search_ai_history" => {
             let search_params = parse_search_params(params.as_ref())?;
             execute_search(search_params, db, embedder, cache)
         }

@@ -318,7 +318,7 @@ fn execute_tool_call_with_worker(
     let args = params.get("arguments").cloned();
 
     let outcome = match name {
-        "search_ai_history" => match tools::parse_search_params(args.as_ref()) {
+        "search_knowledge" | "search_ai_history" => match tools::parse_search_params(args.as_ref()) {
             Ok(search_params) => {
                 // Fast check for missing DB before waiting on the background embedder
                 if let Err(e) = db_reader.get() {

@@ -107,10 +107,13 @@ pickbrain finds it, and lets you resume the session directly.
 ```
 make pickbrain
 ./pickbrain auth middleware fix    # search across all sessions (auto-ingests new sessions)
+./pickbrain --type bookmarks attention  # search browser bookmarks
 ./pickbrain --session <UUID> auth  # search within one session
 ./pickbrain --dump <UUID>          # print full conversation
 ./pickbrain --mcp                  # run long-lived stdio MCP server (see examples/pickbrain/gemini_mcp.json)
 ```
+
+Pickbrain indexes web bookmarks by title from local Firefox, Chrome, Chromium, Brave, Edge, and Vivaldi profiles, even while the browsers are running. It never requests ordinary bookmarked pages. For arXiv and alphaXiv papers it requests the abstract from arXiv. Requests use the paper ID, not the saved title or query parameters. The title and abstract are indexed together. Lookups (including failures) are cached in the index, so the first ingest can take several minutes for a large paper collection. Failed lookups leave the title searchable. Press `r` in a bookmark's detail view to open the saved URL. To skip bookmarks, specify the sources you want with `--type`.
 
 Set `PRE_INGEST_COMMAND` to a shell command that runs before pickbrain checks for new sessions (for example, an `rsync` from another host). Set `EXTRA_CODEX_DIRS`, `EXTRA_CLAUDE_DIRS`, or `EXTRA_PI_DIRS` to additional data directories separated by `:` on Unix or `;` on Windows. Each entry should have the same layout as `~/.codex`, `~/.claude`, or `~/.pi/agent`, respectively. Pickbrain scans these alongside the default directories.
 
@@ -139,7 +142,7 @@ make pickbrain
 ```
 
 `pickbrain --watch` watches local Claude, Codex, and Pi directories, configured extra
-directories, and Slack's IndexedDB blobs on macOS. It uses native notifications,
+directories, browser bookmark files, and Slack's IndexedDB blobs on macOS. It uses native notifications,
 waits for 30 seconds without changes, and caps the delay at five minutes. Set
 `--delay SECONDS` and `--max-delay SECONDS` to adjust these intervals. It checks
 for outstanding work at startup and rescans when notifications are lost. New or

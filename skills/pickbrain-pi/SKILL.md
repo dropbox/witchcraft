@@ -1,11 +1,15 @@
 ---
 name: pickbrain
-description: Recall and semantic search over previous Pi coding sessions. Use when the user wants to find, remember, or reference prior Pi work — e.g. "what did we discuss about X", "find the session where we fixed Y", "search my history for Z".
+description: Search the user's personal knowledge base, including browser bookmarks, saved papers, arXiv and alphaXiv abstracts, AI coding sessions, and Slack. Use when the user wants to find something they bookmarked, saved, previously read, or discussed.
 ---
 
 # Pickbrain — Recall for Pi
 
-Search previous Pi sessions semantically and use the results to answer the user with citations/excerpts. Pickbrain can also search Claude Code, Codex, and Slack when explicitly requested, but in Pi it should default to Pi history.
+Use `pickbrain_search` first for personal recall. Choose the source from the request:
+
+- “Find a paper in my bookmarks” or “find that link I saved” → `type: "bookmarks"`. Search by topic even if the user doesn't remember the title.
+- “What did we discuss about X?” → `type: "pi"` by default, or the named source if specified.
+- “Where did I see something about X?” → `allSources: true` when the source is unknown. This searches indexed material, not browsing history.
 
 ## Preferred Pi Usage
 
@@ -22,7 +26,8 @@ Examples:
 - Search current Pi session: `{ "query": "install target", "current": true }`
 - Exclude current Pi session: `{ "query": "dropbox witchcraft", "excludeCurrent": true }`
 - Search all coding agents: `{ "query": "extension api", "type": "pi,claude,codex" }`
-- Search everything, including Slack: `{ "query": "launch plan", "allSources": true }`
+- Find a saved paper by topic: `{ "query": "memory-efficient attention", "type": "bookmarks" }`
+- Search everything, including Slack and bookmarks: `{ "query": "launch plan", "allSources": true }`
 - Dump a session: `{ "dump": "<session-id>", "turns": "2-4" }`
 
 ## Slash Command
@@ -37,6 +42,7 @@ This searches Pi sessions by default. Pass flags to override:
 
 ```text
 /pickbrain --type pi,claude,codex auth middleware
+/pickbrain --type bookmarks memory-efficient attention
 /pickbrain --dump <session-id> --turns 2-4
 ```
 
@@ -45,14 +51,18 @@ This searches Pi sessions by default. Pass flags to override:
 If the tool is unavailable, run `pickbrain` via Bash:
 
 ```bash
-pickbrain -q --type pi "$ARGUMENTS"
+pickbrain -q --type pi "$ARGUMENTS"          # Pi discussions
+pickbrain -q --type bookmarks "$ARGUMENTS"   # saved links and papers
+pickbrain -q "$ARGUMENTS"                    # unknown source
 ```
 
 Pickbrain automatically ingests new sessions before each search. First run can take longer while building the local database.
 
 ## Interpreting Results
 
-Each result includes:
+For bookmarks, use `type: "bookmarks"` (CLI: `--type bookmarks`). Search saved titles and available arXiv and alphaXiv abstracts, not full papers or ordinary page contents. Cite the saved title and URL. The result also identifies the browser.
+
+Session results include:
 
 - timestamp and project directory
 - source: usually `pi`, or `claude`, `codex`, `slack` if requested

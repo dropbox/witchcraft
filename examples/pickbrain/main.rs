@@ -4,6 +4,7 @@ use std::env;
 use std::io::Write;
 use std::path::PathBuf;
 
+mod bookmarks;
 mod claude_code;
 mod codex;
 mod gemini;
@@ -238,6 +239,10 @@ fn needs_ingest(
         }
     }
 
+    if wants_source(types, "bookmarks") && bookmarks::has_work() {
+        return Ok(true);
+    }
+
     if wants_source(types, "slack") && slack::has_work() {
         return Ok(true);
     }
@@ -257,6 +262,7 @@ fn warn_lookup_only(reason: impl std::fmt::Display) {
 }
 
 fn reset_ingest_watermarks() {
+    watermark::remove(&bookmarks::watermark_path());
     watermark::remove(&watermark::claude_path());
     watermark::remove(&watermark::codex_path());
     watermark::remove(&watermark::pi_path());
@@ -394,7 +400,13 @@ fn ingest(
         0
     };
 
-    let total = sessions + memories + authored + configs + codex_sessions + pi_sessions + slack_conversations + gemini_sessions;
+    let bookmark_count = if want("bookmarks") {
+        bookmarks::ingest(&mut db, quiet)?
+    } else {
+        0
+    };
+
+    let total = bookmark_count + sessions + memories + authored + configs + codex_sessions + pi_sessions + slack_conversations + gemini_sessions;
     if total == 0 {
         if !quiet && log::max_level() >= LevelFilter::Debug {
             eprintln!("No new sessions to ingest.");
@@ -404,7 +416,7 @@ fn ingest(
     if !quiet {
         if log::max_level() >= LevelFilter::Debug {
             eprintln!(
-                "ingested {sessions} claude sessions, {codex_sessions} codex sessions, {pi_sessions} pi sessions, {slack_conversations} slack conversations, {gemini_sessions} gemini sessions, {memories} memory files, {authored} authored files, {configs} config files"
+                "ingested {sessions} claude sessions, {codex_sessions} codex sessions, {pi_sessions} pi sessions, {slack_conversations} slack conversations, {gemini_sessions} gemini sessions, {memories} memory files, {authored} authored files, {configs} config files, {bookmark_count} bookmarks"
             );
         } else if log::max_level() == LevelFilter::Info
             && !PRINTED_INGEST_NOTICE.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -1047,6 +1059,7 @@ fn search_tui(
     list_state.select(Some(0));
     let mut scroll_offset: usize = 0;
     let mut resume_session: Option<BranchSession> = None;
+    let mut bookmark_to_open = None;
     let mut slack_to_open: Option<SlackOpenTarget> = None;
     let mut confirm_resume: Option<BranchSession> = None;
     let mut searching = false;
@@ -1090,6 +1103,9 @@ fn search_tui(
             } else {
                 match view {
                     View::List => "↑↓/jk navigate  ⏎ open  / search  q quit",
+                    View::Detail(_) if current_result.is_some_and(|r| r.source == "bookmarks") => {
+                        "↑↓/jk scroll  r open bookmark  / search  esc back  q quit"
+                    }
                     View::Detail(_) if can_open_slack => {
                         "↑↓/jk scroll  r open slack  / search  esc back  q quit"
                     }
@@ -1519,7 +1535,10 @@ fn search_tui(
                 }
                 (View::Detail(idx), KeyCode::Char('r'), _) => {
                     let r = &results[*idx];
-                    if let Some(target) = r.slack_open.clone() {
+                    if r.source == "bookmarks" {
+                        bookmark_to_open = Some(r.session_id.clone());
+                        break;
+                    } else if let Some(target) = r.slack_open.clone() {
                         slack_to_open = Some(target);
                         break;
                     } else if can_resume_result(r) {
@@ -1556,6 +1575,9 @@ fn search_tui(
     disable_raw_mode()?;
     crossterm::execute!(std::io::stdout(), LeaveAlternateScreen)?;
     std::io::stdout().flush()?;
+    if let Some(url) = bookmark_to_open {
+        open_url(&url)?;
+    }
     if let Some(target) = slack_to_open {
         let url = open_slack_target(&target)?;
         eprintln!("opened {url}");
@@ -1838,6 +1860,7 @@ fn slack_conv_tag(conv_key: &str) -> String {
 
 fn source_label(source: &str) -> &str {
     match source {
+        "bookmarks" => "bookmarks",
         "slack" => "slack",
         "codex" => "codex",
         "pi" => "pi",
@@ -1952,7 +1975,9 @@ fn search_plain(
         } else {
             String::new()
         };
-        let session_info = if r.source == "slack" {
+        let session_info = if r.source == "bookmarks" {
+            format!("  bookmark {}", r.session_id)
+        } else if r.source == "slack" {
             let tag = slack_conv_tag(&r.conv_key);
             format!("  {source_label} {tag}")
         } else if !r.session_id.is_empty() {
@@ -2033,7 +2058,9 @@ fn session_meta_spans(
         Span::styled(format!("{date} "), Style::default().fg(Color::Green)),
         Span::styled(project.to_string(), Style::default().fg(Color::Cyan)),
     ];
-    if source == "slack" {
+    if source == "bookmarks" {
+        spans.push(Span::styled(format!("  {session_id}"), Style::default().fg(Color::Magenta)));
+    } else if source == "slack" {
         let tag = slack_conv_tag(conv_key);
         spans.push(Span::styled(
             format!("  slack {tag}"),
@@ -2606,7 +2633,7 @@ fn main() -> Result<()> {
                 eprintln!("  --exclude-current    exclude the calling session");
                 eprintln!("  --session ID         search within a session, channel, or thread");
                 eprintln!("  --since 24h|7d|2w    only search recent history");
-                eprintln!("  --type claude,codex,gemini,pi,slack  filter by source");
+                eprintln!("  --type claude,codex,gemini,pi,slack,bookmarks  filter by source");
                 eprintln!("  --log-level LEVEL    log level: error, warn, info, debug (default: info)");
                 eprintln!("  -q, --quiet          suppress ingest progress output");
                 eprintln!("  --ingest-only        ingest and index, then exit without searching");
@@ -2651,11 +2678,7 @@ fn main() -> Result<()> {
                     eprintln!("no database to remove");
                 }
                 witchcraft::DB::remove_all_sidecars(&db_name);
-                watermark::remove(&watermark::claude_path());
-                watermark::remove(&watermark::codex_path());
-                watermark::remove(&watermark::pi_path());
-                watermark::remove(&watermark::gemini_path());
-                slack::remove_watermark();
+                reset_ingest_watermarks();
                 std::process::exit(0);
             }
             "--session" | "--channel" => {

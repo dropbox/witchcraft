@@ -272,12 +272,14 @@ def test_mcp_server():
             resp = client.send_request({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})
             assert resp is not None and "result" in resp
             tool_map = {t["name"]: t for t in resp["result"].get("tools", [])}
-            assert {"search_ai_history", "read_session", "list_projects", "list_recent_sessions"} <= set(
+            assert {"search_knowledge", "read_session", "list_projects", "list_recent_sessions"} <= set(
                 tool_map.keys()
             )
-            assert "since" in tool_map["search_ai_history"]["inputSchema"]["properties"], (
-                "Expected 'since' parameter in search_ai_history inputSchema"
-            )
+            search = tool_map["search_knowledge"]
+            properties = search["inputSchema"]["properties"]
+            assert "since" in properties
+            assert "bookmarks" in properties["source"]["enum"]
+            assert "abstract" in search["description"].lower()
 
             # 6. Test argument validation & error codes (Finding #2 & #5)
             unknown_tool_resp = client.send_request(
@@ -295,7 +297,7 @@ def test_mcp_server():
                     "jsonrpc": "2.0",
                     "id": 21,
                     "method": "tools/call",
-                    "params": {"name": "search_ai_history", "arguments": {"query": "   "}},
+                    "params": {"name": "search_knowledge", "arguments": {"query": "   "}},
                 }
             )
             assert empty_query_resp.get("error", {}).get("code") == -32602
@@ -355,14 +357,14 @@ def test_mcp_server():
                 f"Expected 150-char preview, got lengths: {[len(p) for p in previews]}"
             )
 
-            # 8. Test 'search_ai_history' with project pushdown, limit=0, and metadata (Findings #3, #4, #10)
+            # 8. Test 'search_knowledge' and its legacy 'search_ai_history' alias with project pushdown, limit=0, and metadata (Findings #3, #4, #10)
             search_proj_resp = client.send_request(
                 {
                     "jsonrpc": "2.0",
                     "id": 40,
                     "method": "tools/call",
                     "params": {
-                        "name": "search_ai_history",
+                        "name": "search_knowledge",
                         "arguments": {
                             "query": "OAuth authentication middleware",
                             "project": "alpha-proj",

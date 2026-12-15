@@ -56,6 +56,8 @@ half = "2"
 fbgemm-rs = { git = "https://github.com/jacobgorm/fbgemm-rs", rev = "71595cd89ccd49aa272bfa9ae2a78b5f4e3048c1", optional = true, features = ["rayon"] }
 
 [dev-dependencies]
+scraper = { version = "0.24", default-features = false }
+ureq = "3"
 pickbrain-watch = { path = "tools/pickbrain-watch" }
 test-log = { version = "0.2.16", features = ["trace", "color"] }
 ratatui = "0.30"

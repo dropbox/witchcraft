@@ -70,6 +70,71 @@ struct Sources {
     roots: Vec<PathBuf>,
     state: PathBuf,
     slack: Option<PathBuf>,
+    browsers: Vec<(Browser, PathBuf)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browser {
+    Firefox,
+    Chromium(&'static str),
+}
+
+impl Browser {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Firefox => "Firefox",
+            Self::Chromium(name) => name,
+        }
+    }
+
+    pub fn files(self) -> &'static [&'static str] {
+        match self {
+            Self::Firefox => &["places.sqlite", "places.sqlite-wal"],
+            Self::Chromium(_) => &["Bookmarks", "AccountBookmarks"],
+        }
+    }
+
+    pub fn profiles(self, root: &Path) -> impl Iterator<Item = PathBuf> {
+        std::fs::read_dir(root).into_iter().flatten().flatten()
+            // A new profile can be empty when its creation event arrives. Watch
+            // immediate directories only, never their cache subtrees.
+            .map(|entry| entry.path())
+            .filter(|dir| dir.is_dir())
+    }
+}
+
+/// Keep ingestion and native watches on the same set of profile directories.
+pub fn browser_roots(home: &Path) -> Vec<(Browser, PathBuf)> {
+    let (firefox, base) = if cfg!(target_os = "macos") {
+        let base = home.join("Library/Application Support");
+        (base.join("Firefox/Profiles"), base)
+    } else if cfg!(windows) {
+        let roaming = env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Roaming"));
+        let local = env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
+        (roaming.join("Mozilla/Firefox/Profiles"), local)
+    } else {
+        let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            .filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+        (home.join(".mozilla/firefox"), config)
+    };
+    let mut roots = vec![(Browser::Firefox, firefox)];
+    for (name, mac, windows, linux) in [
+        ("Chrome", "Google/Chrome", "Google/Chrome", "google-chrome"),
+        ("Chromium", "Chromium", "Chromium", "chromium"),
+        ("Brave", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser"),
+        ("Edge", "Microsoft Edge", "Microsoft/Edge", "microsoft-edge"),
+        ("Vivaldi", "Vivaldi", "Vivaldi", "vivaldi"),
+    ] {
+        let root = if cfg!(target_os = "macos") {
+            base.join(mac)
+        } else if cfg!(windows) {
+            base.join(windows).join("User Data")
+        } else {
+            base.join(linux)
+        };
+        roots.push((Browser::Chromium(name), root));
+    }
+    roots
 }
 
 impl Sources {
@@ -77,6 +142,17 @@ impl Sources {
     fn snapshot(&self) -> BTreeMap<PathBuf, (u64, i64, i64)> {
         use std::os::unix::fs::MetadataExt;
         let mut files = BTreeMap::new();
+        // Firefox keeps the WAL open, so a change may not produce a close event.
+        for (browser, root) in &self.browsers {
+            for profile in browser.profiles(root) {
+                for name in browser.files() {
+                    let path = profile.join(name);
+                    if let Ok(metadata) = path.metadata() {
+                        files.insert(path, (metadata.len(), metadata.ctime(), metadata.ctime_nsec()));
+                    }
+                }
+            }
+        }
         // Restrict the fallback to session trees, avoiding plugin caches and other
         // unrelated files under the agent directories.
         let mut directories: Vec<_> = self.roots.iter()
@@ -118,11 +194,12 @@ impl Sources {
             Some(normalize(&home.join("Library/Application Support/Slack/IndexedDB")))
         } else { None };
         roots.extend(slack.iter().cloned());
+        let browsers = browser_roots(&home).into_iter().map(|(b, root)| (b, normalize(&root))).collect();
         roots.sort();
         roots.dedup();
         let state = env::var_os("PICKBRAIN_DIR").filter(|path| !path.is_empty())
             .map(PathBuf::from).unwrap_or_else(|| home.join(".pickbrain"));
-        Ok(Self { roots, state: normalize(&state), slack })
+        Ok(Self { roots, state: normalize(&state), slack, browsers })
     }
 
     fn relevant(&self, event: &Event) -> bool {
@@ -138,6 +215,15 @@ impl Sources {
         }
         if path.file_name().is_some_and(|name| name == "pickbrain.watermark") {
             return false;
+        }
+        for (browser, root) in &self.browsers {
+            if root.starts_with(path) { return true; }
+            if let Ok(relative) = path.strip_prefix(root) {
+                // Removed profile directories no longer satisfy is_dir().
+                return relative.components().count() == 1 && !path.is_file()
+                    || relative.components().count() == 2 && path.file_name().is_some_and(|name|
+                        browser.files().iter().any(|file| name == *file));
+            }
         }
         if self.roots.iter().any(|root| root.starts_with(path)) { return true; }
         if !self.roots.iter().any(|root| path.starts_with(root)) { return false; }
@@ -157,6 +243,15 @@ impl Sources {
             if let Some(path) = root.ancestors().find(|path| path.is_dir()) {
                 let recursive = path == root || cfg!(target_os = "macos");
                 paths.entry(path.to_path_buf()).and_modify(|old| *old |= recursive).or_insert(recursive);
+            }
+        }
+        // Watch parent directories for atomic replacements, not entire browser cache trees.
+        for (browser, root) in &self.browsers {
+            if let Some(parent) = root.ancestors().find(|path| path.is_dir()) {
+                paths.entry(parent.to_path_buf()).or_insert(false);
+            }
+            for profile in browser.profiles(root) {
+                paths.entry(profile).or_insert(false);
             }
         }
         paths
@@ -344,7 +439,18 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let state = root.join(".pickbrain");
         let remote = state.join("remote-codex");
-        let sources = Sources { roots: vec![root.join(".codex"), remote.clone()], state: state.clone(), slack: None };
+        let sources = Sources { roots: vec![root.join(".codex"), remote.clone()], state: state.clone(), slack: None,
+            browsers: vec![(Browser::Firefox, root.join("firefox")), (Browser::Chromium("Chrome"), root.join("chrome"))] };
+        let chrome = root.join("chrome/Profile 1");
+        std::fs::create_dir_all(&chrome).unwrap();
+        assert_eq!(sources.watches().get(&chrome), Some(&false));
+        assert!(sources.relevant_path(&chrome.join("AccountBookmarks")));
+        std::fs::remove_dir(&chrome).unwrap();
+        assert!(sources.relevant_path(&chrome));
+        assert!(sources.relevant_path(&chrome.join("Bookmarks")));
+        assert!(!sources.relevant_path(&chrome.join("Bookmarks.bak")));
+        assert!(sources.relevant_path(&root.join("firefox/default/places.sqlite-wal")));
+        assert!(!sources.relevant_path(&root.join("firefox/default/cookies.sqlite")));
         assert!(sources.relevant_path(&root.join(".codex/sessions/new.jsonl")));
         assert!(sources.relevant_path(&remote.join("sessions/new.jsonl")));
         assert!(!sources.relevant_path(&state.join("pickbrain.db")));
@@ -355,11 +461,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_browser_root_then_empty_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let root = home.join("config/chrome");
+        let sources = Sources { roots: vec![], state: home.join("state"), slack: None,
+            browsers: vec![(Browser::Chromium("Chrome"), root.clone())] };
+        assert_eq!(sources.watches().get(&home), Some(&false));
+        assert!(sources.relevant_path(&home.join("config")));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(sources.relevant_path(&root));
+        assert_eq!(sources.watches(), BTreeMap::from([(root.clone(), false)]));
+        let profile = root.join("Default");
+        std::fs::create_dir(&profile).unwrap();
+        assert!(sources.relevant_path(&profile));
+        assert_eq!(sources.watches().get(&profile), Some(&false));
+    }
+
+    #[test]
     fn missing_sources_watch_ancestors_then_switch_to_the_source() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let source = root.join("missing/sessions");
-        let sources = Sources { roots: vec![source.clone()], state: root.join("state"), slack: None };
+        let sources = Sources { roots: vec![source.clone()], state: root.join("state"), slack: None, browsers: vec![] };
         assert_eq!(sources.watches(), BTreeMap::from([(root.clone(), cfg!(target_os = "macos"))]));
         assert!(sources.relevant_path(&root.join("missing")));
         std::fs::create_dir_all(&source).unwrap();

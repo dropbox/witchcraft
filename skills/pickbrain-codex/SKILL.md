@@ -1,11 +1,11 @@
 ---
 name: pickbrain
-description: Semantic search over past Pi, Claude Code, and Codex conversations and memories, as well as Slack threads. Use when the user wants to recall, find, or reference something from a previous coding session — e.g. "what did we discuss about X", "find that conversation where we fixed Y", "search my history for Z".
+description: Search Pi, Claude Code, Codex, and Slack conversations, memories, authored files, browser bookmark titles, and available arXiv and alphaXiv abstracts. Use for requests like "what did we discuss about X?", "find where we fixed Y", or "find the paper I bookmarked about sparse attention".
 ---
 
-# Pickbrain — Semantic Search for AI Coding History
+# Pickbrain — Semantic Search for AI Coding History and Bookmarks
 
-Search past Pi, Claude Code, and Codex conversations, memory files, and authored files using semantic search.
+Search past Pi, Claude Code, and Codex conversations, memory files, authored files, and browser bookmarks using semantic search.
 
 ## Usage
 
@@ -15,11 +15,21 @@ Run `pickbrain` with the user's query:
 pickbrain "$ARGUMENTS"
 ```
 
-Pickbrain automatically ingests new Pi/Claude/Codex sessions, memories, and project config files (CLAUDE.md, AGENTS.md, and their @ references) before each search.
+Pickbrain automatically ingests new Pi/Claude/Codex sessions, memories, browser bookmarks, and project config files (CLAUDE.md, AGENTS.md, and their @ references) before each search.
+
+## Finding bookmarks and papers
+
+When the user asks for a saved link or a paper they bookmarked, search by title or topic:
+
+```bash
+pickbrain --type bookmarks "memory-efficient attention"
+```
+
+Pickbrain searches bookmark titles from Firefox, Chrome, Chromium, Brave, Edge, and Vivaldi. For arXiv and alphaXiv papers it also searches the abstract when available. It does not index full papers or ordinary page contents. Return the saved title and URL, and use the abstract to explain why a paper matches.
 
 ## Interpreting Results
 
-Each result includes:
+Conversation results include:
 - **Timestamp** and **project directory**
 - **Session ID** and **turn number** — identifies the exact conversation turn
 - **Matching text** — the relevant chunk from the conversation
@@ -67,7 +77,7 @@ pickbrain --since 2w "<query>"
 
 ## Notes
 
-- First run requires a full ingest+embed pass (~7s). Subsequent searches are incremental.
+- The first ingest can take several minutes while fetching paper abstracts. Subsequent searches are incremental.
 - The database lives at `~/.pickbrain/pickbrain.db`.
 - Results are ranked by semantic similarity — they may not contain the exact query words.
 - The active session's JSONL is skipped during ingest if it was indexed less than 10 minutes ago. If the active session can't be detected, everything is ingested eagerly.

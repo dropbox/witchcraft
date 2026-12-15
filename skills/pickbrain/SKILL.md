@@ -1,12 +1,12 @@
 ---
 name: pickbrain
-description: Semantic search over past Pi, Claude Code, Codex, and Slack conversations, memories, and authored files. Use when the user wants to recall, find, or reference something from a previous coding-agent session or Slack conversation — e.g. "what did we discuss about X", "find that conversation where we fixed Y", "search my history for Z", "what did someone say about X in Slack".
+description: Search Pi, Claude Code, Codex, and Slack conversations, memories, authored files, browser bookmark titles, and available arXiv and alphaXiv abstracts. Use for requests like "what did we discuss about X?", "find where we fixed Y", or "find the paper I bookmarked about sparse attention".
 allowed-tools: Bash
 ---
 
-# Pickbrain — Semantic Search for Claude History and Slack
+# Pickbrain — Semantic Search for Coding History, Slack, and Bookmarks
 
-Search past Pi sessions, Claude Code conversations, Codex sessions, Slack messages, memory files, and authored files using semantic search.
+Search past Pi sessions, Claude Code conversations, Codex sessions, Slack messages, memory files, authored files, and browser bookmarks using semantic search.
 
 ## Installation
 
@@ -28,11 +28,21 @@ Run `pickbrain` via Bash with the user's query:
 pickbrain "$ARGUMENTS"
 ```
 
-Pickbrain automatically ingests new Pi/Claude/Codex sessions, Slack conversations (from the desktop app's local IndexedDB), memories, and project config files before each search.
+Pickbrain automatically ingests new Pi/Claude/Codex sessions, Slack conversations (from the desktop app's local IndexedDB), memories, project config files, and browser bookmarks before each search.
+
+## Finding bookmarks and papers
+
+When the user asks for a saved link or a paper they bookmarked, search by title or topic:
+
+```bash
+pickbrain --type bookmarks "memory-efficient attention"
+```
+
+Pickbrain searches bookmark titles from Firefox, Chrome, Chromium, Brave, Edge, and Vivaldi. For arXiv and alphaXiv papers it also searches the abstract when available. It does not index full papers or ordinary page contents. Return the saved title and URL, and use the abstract to explain why a paper matches.
 
 ## Interpreting Results
 
-Each result includes:
+Conversation results include:
 - **Timestamp** and **project directory** (or **channel name** for Slack results)
 - **Source** — `pi`, `claude`, `codex`, or `slack`
 - **Session ID** and **turn number** (Claude/Codex) or **channel + thread ID** (Slack)
@@ -96,9 +106,10 @@ pickbrain --since 7d "<query>"
 pickbrain --since 2w "<query>"
 ```
 
-To filter by source type (pi, claude, codex, slack):
+To filter by source type (pi, claude, codex, gemini, slack, bookmarks):
 
 ```bash
+pickbrain --type bookmarks "<query>"
 pickbrain --type slack "<query>"
 pickbrain --type claude,codex "<query>"
 ```
@@ -133,7 +144,7 @@ pickbrain --dm --since 24h
 
 ## Notes
 
-- First run requires a full ingest+embed pass (~7s). Subsequent searches auto-ingest incrementally.
+- The first ingest can take several minutes while fetching paper abstracts. Subsequent searches auto-ingest incrementally.
 - The database lives at `~/.pickbrain/pickbrain.db`.
 - Results are ranked by semantic similarity — they may not contain the exact query words.
 - The active session's JSONL is skipped during ingest if it was indexed less than 10 minutes ago. If the active session can't be detected (e.g. on Windows), everything is ingested eagerly.
