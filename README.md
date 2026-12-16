@@ -143,7 +143,9 @@ make pickbrain
 
 `pickbrain --watch` watches local Claude, Codex, and Pi directories, configured extra
 directories, browser bookmark files, and Slack's IndexedDB blobs on macOS. It uses native notifications,
-waits for 30 seconds without changes, and caps the delay at five minutes. Set
+waits for 30 seconds without changes, and caps the delay at five minutes.
+Firefox stores bookmarks and browsing history together, so its first detected
+write starts a 30-second timer that subsequent activity cannot extend. Set
 `--delay SECONDS` and `--max-delay SECONDS` to adjust these intervals. It checks
 for outstanding work at startup and rescans when notifications are lost. New or
 recreated source directories are detected automatically.

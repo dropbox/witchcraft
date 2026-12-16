@@ -351,13 +351,30 @@ fn get_ppid(_pid: i32) -> Option<i32> {
     None
 }
 
+#[derive(Default)]
+struct IngestCounts(Vec<(&'static str, usize)>);
+
+impl IngestCounts {
+    fn total(&self) -> usize {
+        self.0.iter().map(|(_, count)| count).sum()
+    }
+
+    fn summary(&self) -> String {
+        self.0.iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(source, count)| format!("{source}: {count}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn ingest(
     db_name: &PathBuf,
     skip_session: Option<&str>,
     stale_ms: i64,
     types: &[String],
     quiet: bool,
-) -> Result<usize> {
+) -> Result<IngestCounts> {
     let mut db = DB::new(db_name.clone()).unwrap();
 
     let want = |src: &str| types.is_empty() || types.iter().any(|t| t == src);
@@ -406,12 +423,19 @@ fn ingest(
         0
     };
 
-    let total = bookmark_count + sessions + memories + authored + configs + codex_sessions + pi_sessions + slack_conversations + gemini_sessions;
-    if total == 0 {
+    let counts = IngestCounts(vec![
+        ("bookmarks", bookmark_count),
+        ("claude", sessions + memories + authored + configs),
+        ("codex", codex_sessions),
+        ("pi", pi_sessions),
+        ("slack", slack_conversations),
+        ("gemini", gemini_sessions),
+    ]);
+    if counts.total() == 0 {
         if !quiet && log::max_level() >= LevelFilter::Debug {
             eprintln!("No new sessions to ingest.");
         }
-        return Ok(0);
+        return Ok(counts);
     }
     if !quiet {
         if log::max_level() >= LevelFilter::Debug {
@@ -424,7 +448,7 @@ fn ingest(
             eprintln!("Ingesting... (run with '--log-level debug' to see messages)");
         }
     }
-    Ok(total)
+    Ok(counts)
 }
 
 pub(crate) fn embed_and_index(db: &DB, embedder: &Embedder, _device: &candle_core::Device) -> Result<()> {
@@ -2848,7 +2872,7 @@ fn main() -> Result<()> {
     run_pre_ingest_command()?;
     let pending = pickbrain_dir().join("ingest.pending");
     let resume_pending = ingest_only && pending.exists();
-    let mut ingested = 0;
+    let mut ingested = IngestCounts::default();
     let mut indexed = false;
     if resume_pending || needs_ingest(&db_name, active_session.as_deref(), stale_ms, &type_filter)? {
         match IngestLock::try_acquire(&db_name) {
@@ -2858,9 +2882,9 @@ fn main() -> Result<()> {
                     std::fs::write(&pending, "")?;
                 }
                 match ingest(&db_name, active_session.as_deref(), stale_ms, &type_filter, quiet) {
-                    Ok(count) => {
-                        ingested = count;
-                        if count > 0 || resume_pending {
+                    Ok(counts) => {
+                        ingested = counts;
+                        if ingested.total() > 0 || resume_pending {
                             let db_rw = DB::new(db_name.clone()).unwrap();
                             let device = witchcraft::make_device();
                             let embedder = witchcraft::Embedder::new(&device, &assets)?;
@@ -2892,9 +2916,10 @@ fn main() -> Result<()> {
     }
 
     if ingest_only {
-        if ingested > 0 {
-            let suffix = if ingested == 1 { "" } else { "s" };
-            eprintln!("pickbrain: ingested and indexed {ingested} document{suffix}");
+        let total = ingested.total();
+        if total > 0 {
+            let suffix = if total == 1 { "" } else { "s" };
+            eprintln!("pickbrain: processed {total} document{suffix} ({})", ingested.summary());
         } else if indexed {
             eprintln!("pickbrain: completed pending indexing");
         } else {
@@ -2935,6 +2960,13 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingest_summary_reports_only_active_sources() {
+        let counts = IngestCounts(vec![("bookmarks", 1), ("claude", 0), ("pi", 5)]);
+        assert_eq!(counts.total(), 6);
+        assert_eq!(counts.summary(), "bookmarks: 1, pi: 5");
+    }
 
     #[test]
     fn test_active_session_id_from_codex_env() {

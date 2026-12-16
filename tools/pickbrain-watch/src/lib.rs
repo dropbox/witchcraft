@@ -276,10 +276,15 @@ fn refresh_watches(watcher: &mut RecommendedWatcher, sources: &Sources,
     Ok(())
 }
 
+fn is_places_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| Browser::Firefox.files().iter().any(|file| name == *file))
+}
+
 #[derive(Default)]
 struct Pending {
     first: Option<Instant>,
     last: Option<Instant>,
+    places: Option<Instant>,
 }
 
 impl Pending {
@@ -288,8 +293,16 @@ impl Pending {
         self.last = Some(now);
     }
 
+    // Firefox writes browsing history to the same WAL as bookmarks. Waiting for
+    // quiet can postpone every bookmark until max_delay during normal browsing.
+    fn mark_places(&mut self, now: Instant) {
+        self.places.get_or_insert(now);
+        self.first.get_or_insert(now);
+    }
+
     fn deadline(&self, options: &Options) -> Option<Instant> {
-        Some((self.last? + options.delay).min(self.first? + options.max_delay))
+        let start = self.last.into_iter().chain(self.places).min()?;
+        Some((start + options.delay).min(self.first? + options.max_delay))
     }
 }
 
@@ -314,18 +327,24 @@ fn spawn_ingest(options: &Options, tx: mpsc::SyncSender<Wake>) -> Result<()> {
 fn run(options: Options, sources: Sources) -> Result<()> {
     let sources = Arc::new(sources);
     let dirty = Arc::new(AtomicBool::new(false));
+    let places_dirty = Arc::new(AtomicBool::new(false));
     let reset = Arc::new(AtomicBool::new(false));
     // A burst of filesystem events occupies one slot; dirty also preserves events when the slot is full.
     let (tx, rx) = mpsc::sync_channel(1);
     let callback_tx = tx.clone();
     let callback_sources = sources.clone();
     let callback_dirty = dirty.clone();
+    let callback_places = places_dirty.clone();
     let callback_reset = reset.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         let relevant = match event {
             Ok(event) => {
                 if event.need_rescan() { callback_reset.store(true, Ordering::SeqCst); }
-                event.need_rescan() || callback_sources.relevant(&event)
+                let relevant = event.need_rescan() || callback_sources.relevant(&event);
+                if relevant && event.paths.iter().any(|path| is_places_file(path)) {
+                    callback_places.store(true, Ordering::SeqCst);
+                }
+                relevant
             },
             Err(error) => {
                 eprintln!("filesystem watcher: {error}; rescanning");
@@ -352,14 +371,25 @@ fn run(options: Options, sources: Sources) -> Result<()> {
         if Instant::now() >= check_at {
             let next = sources.snapshot();
             if next != snapshot {
-                pending.mark(Instant::now());
+                let now = Instant::now();
+                if next.keys().chain(snapshot.keys()).any(|path| {
+                    is_places_file(path) && next.get(path) != snapshot.get(path)
+                }) {
+                    pending.mark_places(now);
+                } else {
+                    pending.mark(now);
+                }
                 refresh_watches(&mut watcher, &sources, &mut watches, false)?;
                 snapshot = next;
             }
             check_at = Instant::now() + options.delay;
         }
         if dirty.swap(false, Ordering::SeqCst) {
-            pending.mark(Instant::now());
+            if places_dirty.swap(false, Ordering::SeqCst) {
+                pending.mark_places(Instant::now());
+            } else {
+                pending.mark(Instant::now());
+            }
             refresh_watches(&mut watcher, &sources, &mut watches, reset.swap(false, Ordering::SeqCst))?;
         }
         let deadline = if running { None } else { pending.deadline(&options) };
@@ -431,6 +461,19 @@ mod tests {
         pending = Pending::default();
         pending.mark(start + Duration::from_secs(310));
         assert_eq!(pending.deadline(&options), Some(start + Duration::from_secs(340)));
+    }
+
+    #[test]
+    fn firefox_history_cannot_postpone_bookmark_ingest() {
+        let options = Options { pickbrain: "unused".into(), delay: Duration::from_secs(30), max_delay: Duration::from_secs(300), service_config: None };
+        let start = Instant::now();
+        let mut pending = Pending::default();
+        pending.mark_places(start);
+        pending.mark(start + Duration::from_secs(20));
+        pending.mark_places(start + options.delay);
+        assert_eq!(pending.deadline(&options), Some(start + options.delay));
+        assert!(is_places_file(Path::new("profile/places.sqlite-wal")));
+        assert!(!is_places_file(Path::new("profile/places.sqlite-shm")));
     }
 
     #[test]
