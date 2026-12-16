@@ -2922,8 +2922,6 @@ fn main() -> Result<()> {
             eprintln!("pickbrain: processed {total} document{suffix} ({})", ingested.summary());
         } else if indexed {
             eprintln!("pickbrain: completed pending indexing");
-        } else {
-            eprintln!("pickbrain: no changes");
         }
         return Ok(());
     }
