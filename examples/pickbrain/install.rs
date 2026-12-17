@@ -92,26 +92,6 @@ fn install_source() -> Source {
     Source::Standalone { exe }
 }
 
-fn kill_running_pickbrain() {
-    // Same check as the old make target: pkill exit code 1 means "no matching
-    // processes", which is fine. Ignore absence of pkill entirely.
-    let mut cmd = Command::new("pkill");
-    cmd.arg("-x").arg("pickbrain").arg("-u").arg(uid_string());
-    let _ = cmd.status();
-}
-
-fn uid_string() -> String {
-    #[cfg(unix)]
-    {
-        // POSIX call; cheap and infallible.
-        (unsafe { libc::getuid() }).to_string()
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::var("USER").unwrap_or_default()
-    }
-}
-
 fn run_self_register(bin: &Path) {
     let status = Command::new(bin)
         .arg("--register")
@@ -129,7 +109,8 @@ fn run_self_register(bin: &Path) {
 }
 
 fn register_background(installed: &Installed) {
-    kill_running_pickbrain();
+    // --register restarts the managed watcher via systemd or launchd.
+    // Killing by name would also terminate this installer and active searches.
     if cfg!(target_os = "linux") {
         let systemd_ok = Command::new("systemctl")
             .args(["--user", "show-environment"])
