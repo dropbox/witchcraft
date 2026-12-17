@@ -16,6 +16,12 @@ with long-term memory.
 
 ![pickbrain](pickbrain.png)
 
+Pickbrain can also be used for personal information management, directly or through your
+favorite agent. It can index and search your Slack messages, and keep track of abstracts
+of research papers you have bookmarked.
+
+![bookmarksearch](bookmarksearch.png)
+
 # Installing Pickbrain (macOS, Homebrew) #
 
 On a Mac (both ARM and x86), you can install the prebuilt pickbrain binary directly with:
