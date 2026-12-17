@@ -82,13 +82,13 @@ jobs:
           # Homebrew formulas expect a tarball with a versioned name, not a bare
           # Mach-O (actions/upload-artifact handles binary paths poorly).
           cp ${{ matrix.bin }} dist/pickbrain
-          tar -czf dist/pickbrain-${version}-${{ matrix.name }}.tar.gz -C dist pickbrain
+          archive="pickbrain-${version}-${{ matrix.name }}.tar.gz"
+          tar -czf "dist/$archive" -C dist pickbrain
           rm dist/pickbrain
           # One checksum file per tarball; the jobs in the matrix run in
           # parallel and each attaches its own, so a combined checksums.txt
           # would race with the release attachment.
-          (cd dist && shasum -a 256 pickbrain-${version}-${{ matrix.name }}.tar.gz \
-            > pickbrain-${version}-${{ matrix.name }}.tar.gz.sha256)
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
           ls -la dist/
 
       - name: Upload artifact
@@ -102,3 +102,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: build
+    if: github.repository == 'dropbox/witchcraft' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Publish formula for both macOS architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: python3 scripts/update_homebrew.py "$GITHUB_REF_NAME"

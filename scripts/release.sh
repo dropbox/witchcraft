@@ -79,9 +79,10 @@ new_version=$(awk '/^\[package\]/{p=1;next} p && /^version = /{gsub("version = \
 git commit -m "Release $tag" -- Cargo.toml
 git tag -a "$tag" -m "pickbrain $next"
 
-echo "Created $tag. The build workflow will attach pickbrain-$next-*.tar.gz and"
-echo ".sha256 files to the GitHub release; reference those in the tap formula:"
-echo "  url \"https://github.com/dropbox/witchcraft/releases/download/$tag/pickbrain-$next-macos-arm64.tar.gz\""
+echo "Created $tag. Push the release with:"
+echo "  git push origin $branch $tag"
 echo
-echo now run: git push origin "$branch" "$tag"
+echo "CI publishes both macOS builds and updates Homebrew automatically."
+echo "If the builds succeed but the tap update fails, run:"
+echo "  python3 scripts/update_homebrew.py $tag"
 
