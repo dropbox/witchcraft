@@ -1,12 +1,12 @@
 ---
 name: pickbrain
-description: Search Pi, Claude Code, Codex, and Slack conversations, memories, authored files, browser bookmark titles, and available arXiv and alphaXiv abstracts. Use for requests like "what did we discuss about X?", "find where we fixed Y", or "find the paper I bookmarked about sparse attention".
+description: Search Pi, Claude Code, Codex, Freehand, Gemini, and Slack conversations, memories, authored files, browser bookmark titles, and available arXiv and alphaXiv abstracts. Use for requests like "what did we discuss about X?", "find where we fixed Y", or "find the paper I bookmarked about sparse attention".
 allowed-tools: Bash
 ---
 
 # Pickbrain — Semantic Search for Coding History, Slack, and Bookmarks
 
-Search past Pi sessions, Claude Code conversations, Codex sessions, Slack messages, memory files, authored files, and browser bookmarks using semantic search.
+Search past Pi, Claude Code, Codex, Freehand, and Gemini sessions, Slack messages, memory files, authored files, and browser bookmarks using semantic search.
 
 ## Installation
 
@@ -28,7 +28,7 @@ Run `pickbrain` via Bash with the user's query:
 pickbrain "$ARGUMENTS"
 ```
 
-Pickbrain automatically ingests new Pi/Claude/Codex sessions, Slack conversations (from the desktop app's local IndexedDB), memories, project config files, and browser bookmarks before each search.
+Pickbrain automatically ingests new Pi/Claude/Codex/Freehand/Gemini sessions, Slack conversations (from the desktop app's local IndexedDB), memories, project config files, and browser bookmarks before each search.
 
 ## Finding bookmarks and papers
 
@@ -44,8 +44,8 @@ Pickbrain searches bookmark titles from Firefox, Chrome, Chromium, Brave, Edge, 
 
 Conversation results include:
 - **Timestamp** and **project directory** (or **channel name** for Slack results)
-- **Source** — `pi`, `claude`, `codex`, or `slack`
-- **Session ID** and **turn number** (Claude/Codex) or **channel + thread ID** (Slack)
+- **Source** — `pi`, `claude`, `codex`, `freehand`, `gemini`, or `slack`
+- **Session ID** and **turn number** (coding-agent sessions) or **channel + thread ID** (Slack)
 - **Matching text** — the relevant chunk from the conversation
 
 Slack results show `thr:TIMESTAMP` for threaded conversations. This thread ID can be passed to `--session` or `--dump` to filter/view that thread.
@@ -106,13 +106,16 @@ pickbrain --since 7d "<query>"
 pickbrain --since 2w "<query>"
 ```
 
-To filter by source type (pi, claude, codex, gemini, slack, bookmarks):
+To filter by source type (pi, claude, codex, freehand, gemini, slack, bookmarks):
 
 ```bash
 pickbrain --type bookmarks "<query>"
 pickbrain --type slack "<query>"
-pickbrain --type claude,codex "<query>"
+pickbrain --type freehand "<query>"
+pickbrain --type claude,codex,freehand "<query>"
 ```
+
+Use `--type freehand` when the user names Freehand; omit `--type` when the source is unknown.
 
 To filter Slack results by DM or non-DM:
 
@@ -144,6 +147,8 @@ pickbrain --dm --since 24h
 
 ## Notes
 
+- Freehand sessions are indexed from `~/.freehand/sessions/<id>/log/journal.jsonl`, not the editable model context. Compaction does not erase their history; rewound interactions are removed when reindexed. Set `EXTRA_FREEHAND_DIRS` to include additional `.freehand` directories.
+- To resume a Freehand result, give the user `freehand --resume <session-id>`; do not launch an interactive agent from a tool yourself.
 - The first ingest can take several minutes while fetching paper abstracts. Subsequent searches auto-ingest incrementally.
 - The database lives at `~/.pickbrain/pickbrain.db`.
 - Results are ranked by semantic similarity — they may not contain the exact query words.

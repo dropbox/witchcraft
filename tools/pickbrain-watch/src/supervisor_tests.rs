@@ -26,7 +26,7 @@ fn start(root: &Path, script: &str) -> Supervisor {
         .env("PICKBRAIN_WATCH_TEST_ROOT", root)
         .env("HOME", root).env("PICKBRAIN_DIR", root.join(".pickbrain"))
         .env_remove("EXTRA_CLAUDE_DIRS").env_remove("EXTRA_CODEX_DIRS").env_remove("EXTRA_PI_DIRS")
-        .env_remove("PRE_INGEST_COMMAND")
+        .env_remove("EXTRA_FREEHAND_DIRS").env_remove("PRE_INGEST_COMMAND")
         .stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
     Supervisor(child)
 }
@@ -94,6 +94,31 @@ echo start >> "$PICKBRAIN_DIR/starts"
     writeln!(session, "another update through the same open handle").unwrap();
     session.flush().unwrap();
     wait_for(&starts, baseline + 2);
+}
+
+#[test]
+fn notices_freehand_journal_appends_and_title_changes() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".freehand/sessions/test");
+    fs::create_dir_all(dir.join("log")).unwrap();
+    let mut journal = fs::OpenOptions::new().create(true).append(true)
+        .open(dir.join("log/journal.jsonl")).unwrap();
+    writeln!(journal, "initial").unwrap();
+    let _supervisor = start(root.path(), r#"#!/bin/sh
+echo start >> "$PICKBRAIN_DIR/starts"
+"#);
+    let starts = root.path().join(".pickbrain/starts");
+    wait_for(&starts, 1);
+    sleep(Duration::from_secs(2));
+    let baseline = lines(&starts);
+    writeln!(journal, "new message through open handle").unwrap();
+    journal.flush().unwrap();
+    wait_for(&starts, baseline + 1);
+    sleep(Duration::from_secs(2));
+    let baseline = lines(&starts);
+    fs::write(dir.join("session.json"), r#"{"title":"New title"}"#).unwrap();
+    wait_for(&starts, baseline + 1);
 }
 
 #[test]

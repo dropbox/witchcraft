@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod bookmarks;
 mod claude_code;
 mod codex;
+mod freehand;
 mod gemini;
 mod install;
 pub mod mcp;
@@ -239,6 +240,13 @@ fn needs_ingest(
         }
     }
 
+    if wants_source(types, "freehand") {
+        let skip = skip_session.filter(|_| watermark::is_fresh(&watermark::freehand_path(), stale_ms));
+        if freehand::has_work(skip) {
+            return Ok(true);
+        }
+    }
+
     if wants_source(types, "bookmarks") && bookmarks::has_work() {
         return Ok(true);
     }
@@ -267,6 +275,7 @@ fn reset_ingest_watermarks() {
     watermark::remove(&watermark::codex_path());
     watermark::remove(&watermark::pi_path());
     watermark::remove(&watermark::gemini_path());
+    watermark::remove(&watermark::freehand_path());
     slack::remove_watermark();
 }
 
@@ -288,10 +297,11 @@ fn active_session_id_from_env(mut get_var: impl FnMut(&str) -> Option<String>) -
             }
         }
     }
-    None
+    get_var("FREEHAND_SESSION").filter(|s| !s.trim().is_empty())
+        .map(|s| freehand::session_id_from_path(std::path::Path::new(s.trim())))
 }
 
-/// Detect the calling Codex, Pi, or Claude Code session ID.
+/// Detect the calling agent's session ID.
 fn detect_active_session() -> Option<String> {
     if let Some(session_id) = active_session_id_from_env(|key| env::var(key).ok()) {
         return Some(session_id);
@@ -404,6 +414,13 @@ fn ingest(
         0
     };
 
+    let freehand_sessions = if want("freehand") {
+        let skip = skip_session.filter(|_| watermark::is_fresh(&watermark::freehand_path(), stale_ms));
+        freehand::ingest_freehand(&mut db, skip, quiet)?
+    } else {
+        0
+    };
+
     let slack_conversations = if want("slack") {
         slack::ingest_slack(&mut db)?
     } else {
@@ -428,6 +445,7 @@ fn ingest(
         ("claude", sessions + memories + authored + configs),
         ("codex", codex_sessions),
         ("pi", pi_sessions),
+        ("freehand", freehand_sessions),
         ("slack", slack_conversations),
         ("gemini", gemini_sessions),
     ]);
@@ -440,7 +458,7 @@ fn ingest(
     if !quiet {
         if log::max_level() >= LevelFilter::Debug {
             eprintln!(
-                "ingested {sessions} claude sessions, {codex_sessions} codex sessions, {pi_sessions} pi sessions, {slack_conversations} slack conversations, {gemini_sessions} gemini sessions, {memories} memory files, {authored} authored files, {configs} config files, {bookmark_count} bookmarks"
+                "ingested {sessions} claude sessions, {codex_sessions} codex sessions, {pi_sessions} pi sessions, {freehand_sessions} freehand sessions, {slack_conversations} slack conversations, {gemini_sessions} gemini sessions, {memories} memory files, {authored} authored files, {configs} config files, {bookmark_count} bookmarks"
             );
         } else if log::max_level() == LevelFilter::Info
             && !PRINTED_INGEST_NOTICE.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -564,6 +582,8 @@ pub(crate) fn read_turn_at(path: &str, source: &str, tm: &TurnMeta) -> Option<Se
             v.get("message")?.get("content")?
         };
         extract_pi_content_text(content)?
+    } else if source == "freehand" {
+        freehand::extract_text(&v)?
     } else if source == "gemini" {
         v.get("content").and_then(|c| c.as_str())?.to_string()
     } else {
@@ -1610,6 +1630,9 @@ fn search_tui(
 }
 
 fn read_cwd_from_jsonl(path: &str, source: &str) -> Option<String> {
+    if source == "freehand" {
+        return freehand::read_cwd(std::path::Path::new(path));
+    }
     let raw = std::fs::read_to_string(path).ok()?;
     for line in raw.lines() {
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -1704,6 +1727,8 @@ fn launch_resume(s: &BranchSession, checkout_branch: bool) -> Result<()> {
         ("codex", ["resume", session_id.as_str()])
     } else if s.source == "pi" {
         ("pi", ["--session", session_id.as_str()])
+    } else if s.source == "freehand" {
+        ("freehand", ["--resume", session_id.as_str()])
     } else {
         ("claude", ["--resume", session_id.as_str()])
     };
@@ -1888,6 +1913,7 @@ fn source_label(source: &str) -> &str {
         "slack" => "slack",
         "codex" => "codex",
         "pi" => "pi",
+        "freehand" => "freehand",
         _ => "claude",
     }
 }
@@ -1896,6 +1922,7 @@ fn role_label(source: &str) -> &str {
     match source {
         "codex" => "[Codex]",
         "pi" => "[Pi]",
+        "freehand" => "[Freehand]",
         _ => "[Claude]",
     }
 }
@@ -1905,6 +1932,7 @@ fn strip_body_prefix(s: &str) -> &str {
         .or_else(|| s.strip_prefix("[Claude] "))
         .or_else(|| s.strip_prefix("[Codex] "))
         .or_else(|| s.strip_prefix("[Pi] "))
+        .or_else(|| s.strip_prefix("[Freehand] "))
         .unwrap_or(s)
 }
 
@@ -1930,7 +1958,7 @@ fn read_or_indexed_turn(r: &SearchResult, turn_idx: usize, tm: &TurnMeta) -> Opt
 }
 
 fn can_resume_result(r: &SearchResult) -> bool {
-    !r.session_id.is_empty() && matches!(r.source.as_str(), "claude" | "codex" | "pi")
+    !r.session_id.is_empty() && matches!(r.source.as_str(), "claude" | "codex" | "pi" | "freehand")
 }
 
 fn first_line(text: &str) -> String {
@@ -2261,6 +2289,7 @@ pub(crate) fn filter_turn_body(body: &str, is_channel: bool, no_thinking: bool) 
                 && !l.starts_with("[Claude]")
                 && !l.starts_with("[Codex]")
                 && !l.starts_with("[Pi]")
+                && !l.starts_with("[Freehand]")
                 && !l.starts_with("[Gemini]")
                 && !l.starts_with("[Thinking]")
         })
@@ -2283,6 +2312,8 @@ pub(crate) fn filter_turn_body(body: &str, is_channel: bool, no_thinking: bool) 
             Some("[Codex]")
         } else if line.starts_with("[Pi]") {
             Some("[Pi]")
+        } else if line.starts_with("[Freehand]") {
+            Some("[Freehand]")
         } else {
             None
         }
@@ -2657,7 +2688,7 @@ fn main() -> Result<()> {
                 eprintln!("  --exclude-current    exclude the calling session");
                 eprintln!("  --session ID         search within a session, channel, or thread");
                 eprintln!("  --since 24h|7d|2w    only search recent history");
-                eprintln!("  --type claude,codex,gemini,pi,slack,bookmarks  filter by source");
+                eprintln!("  --type claude,codex,freehand,gemini,pi,slack,bookmarks  filter by source");
                 eprintln!("  --log-level LEVEL    log level: error, warn, info, debug (default: info)");
                 eprintln!("  -q, --quiet          suppress ingest progress output");
                 eprintln!("  --ingest-only        ingest and index, then exit without searching");
@@ -2676,6 +2707,7 @@ fn main() -> Result<()> {
                 eprintln!("  PRE_INGEST_COMMAND   shell command run before checking for new sessions");
                 eprintln!("  EXTRA_CODEX_DIRS    colon-separated additional .codex directories");
                 eprintln!("  EXTRA_CLAUDE_DIRS   colon-separated additional .claude directories");
+                eprintln!("  EXTRA_FREEHAND_DIRS colon-separated additional .freehand directories");
                 eprintln!("  EXTRA_PI_DIRS       colon-separated additional .pi/agent directories");
                 eprintln!("  EXTRA_GEMINI_DIRS   colon-separated additional .gemini/antigravity directories");
                 std::process::exit(0);
@@ -2964,6 +2996,25 @@ mod tests {
         let counts = IngestCounts(vec![("bookmarks", 1), ("claude", 0), ("pi", 5)]);
         assert_eq!(counts.total(), 6);
         assert_eq!(counts.summary(), "bookmarks: 1, pi: 5");
+    }
+
+    #[test]
+    fn test_freehand_active_session_and_labels() {
+        let session_id = active_session_id_from_env(|key| match key {
+            "FREEHAND_SESSION" => Some(" /home/me/.freehand/sessions/20261217-225338-abcdef/ ".to_string()),
+            _ => None,
+        });
+        assert_eq!(session_id.as_deref(), Some("20261217-225338-abcdef"));
+        assert_eq!(source_label("freehand"), "freehand");
+        assert_eq!(role_label("freehand"), "[Freehand]");
+        assert_eq!(strip_body_prefix("[Freehand] Answer"), "Answer");
+        assert_eq!(filter_turn_body("[freehand:repo] Title\n[Freehand] Answer", false, true), vec!["[Freehand] Answer"]);
+        let overridden = active_session_id_from_env(|key| match key {
+            "PICKBRAIN_ACTIVE_SESSION_ID" => Some("override".to_string()),
+            "FREEHAND_SESSION" => Some("/sessions/freehand-session".to_string()),
+            _ => None,
+        });
+        assert_eq!(overridden.as_deref(), Some("override"));
     }
 
     #[test]

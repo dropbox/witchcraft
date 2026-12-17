@@ -227,7 +227,7 @@ pub fn register(args: impl Iterator<Item = OsString>) -> Result<()> {
     let configuration = Configuration {
         directory: env::current_dir()?,
         environment: ["HOME", "USERPROFILE", "PATH", "PICKBRAIN_DIR", "EXTRA_CLAUDE_DIRS",
-            "EXTRA_CODEX_DIRS", "EXTRA_PI_DIRS", "WARP_ASSETS", "PRE_INGEST_COMMAND"]
+            "EXTRA_CODEX_DIRS", "EXTRA_FREEHAND_DIRS", "EXTRA_PI_DIRS", "WARP_ASSETS", "PRE_INGEST_COMMAND"]
             .into_iter().filter_map(|key| env::var_os(key).map(|value| (key.to_owned(), value))).collect(),
         log: state.join("watch.log"),
     };

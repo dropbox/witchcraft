@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 const DEFAULT_READ_TURN_WINDOW: usize = 20;
 const MAX_READ_SESSION_CHARS: usize = 32_000;
 const MAX_SEARCH_INTERACTION_CHARS: usize = 2_000;
-const VALID_SOURCES: &[&str] = &["gemini", "claude", "codex", "pi", "slack", "bookmarks"];
+const VALID_SOURCES: &[&str] = &["gemini", "claude", "codex", "freehand", "pi", "slack", "bookmarks"];
 
 #[derive(Debug, Clone)]
 pub enum ToolError {
@@ -506,6 +506,12 @@ mod tests {
     use super::*;
     use crate::mcp::tests::shared_embedder;
     use uuid::Uuid;
+
+    #[test]
+    fn test_query_accepts_freehand_source() {
+        let params = parse_search_params(Some(&json!({"query": "search fix", "source": "freehand"}))).unwrap();
+        assert_eq!(params.source.as_deref(), Some("freehand"));
+    }
 
     #[test]
     fn test_list_projects_and_recent_sessions_include_sessions_without_turn_zero_and_full_150_char_preview() {

@@ -20,6 +20,7 @@ use std::process::Command;
 
 const SKILL_CLAUDE: &str = include_str!("../../skills/pickbrain/SKILL.md");
 const SKILL_CODEX: &str = include_str!("../../skills/pickbrain-codex/SKILL.md");
+const SKILL_FREEHAND: &str = include_str!("../../skills/pickbrain-freehand/SKILL.md");
 const SKILL_PI: &str = include_str!("../../skills/pickbrain-pi/SKILL.md");
 const SKILL_GEMINI: &str = include_str!("../../skills/pickbrain/GEMINI_SKILL.md");
 const PI_EXTENSION: &str = include_str!("../../extensions/pickbrain-pi/index.ts");
@@ -27,6 +28,7 @@ const PI_EXTENSION: &str = include_str!("../../extensions/pickbrain-pi/index.ts"
 const SKILL_DIRS: &[(&str, &str)] = &[
     ("~/.claude/skills/pickbrain", SKILL_CLAUDE),
     ("~/.codex/skills/pickbrain", SKILL_CODEX),
+    ("~/.freehand/skills/pickbrain", SKILL_FREEHAND),
     ("~/.pi/agent/skills/pickbrain", SKILL_PI),
     ("~/.gemini/antigravity/skills/pickbrain", SKILL_GEMINI),
 ];
@@ -176,6 +178,25 @@ fn install_standalone() -> Result<Installed> {
     Ok(Installed { bin: target })
 }
 
+fn install_skill(dir: &Path, contents: &str) -> Result<()> {
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    // Remove legacy lowercase-named files *before* writing SKILL.md:
+    // macOS filesystems are case-insensitive, so `skill.md` and
+    // `SKILL.md` are the same file and cleanup must not clobber it.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_str().map(|n| n == "skill.md") == Some(true) {
+                std::fs::remove_file(entry.path())
+                    .with_context(|| format!("remove legacy {}", entry.path().display()))?;
+            }
+        }
+    }
+    let path = dir.join("SKILL.md");
+    std::fs::write(&path, contents).with_context(|| format!("write {}", path.display()))?;
+    eprintln!("installed {}", path.display());
+    Ok(())
+}
+
 pub fn install() -> Result<()> {
     // Determine what to do about the binary before touching skills, so a
     // failure here leaves no partial skill state.
@@ -191,22 +212,7 @@ pub fn install() -> Result<()> {
     };
 
     for (dir, contents) in SKILL_DIRS {
-        let dir = expand_home(dir);
-        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        // Remove legacy lowercase-named files *before* writing SKILL.md:
-        // macOS filesystems are case-insensitive, so `skill.md` and
-        // `SKILL.md` are the same file and cleanup must not clobber it.
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_str().map(|n| n == "skill.md") == Some(true) {
-                    std::fs::remove_file(entry.path())
-                        .with_context(|| format!("remove legacy {}", entry.path().display()))?;
-                }
-            }
-        }
-        let path = dir.join("SKILL.md");
-        std::fs::write(&path, contents).with_context(|| format!("write {}", path.display()))?;
-        eprintln!("installed {}", path.display());
+        install_skill(&expand_home(dir), contents)?;
     }
 
     let extension_dir = expand_home("~/.pi/agent/extensions/pickbrain");
@@ -219,4 +225,49 @@ pub fn install() -> Result<()> {
 
     register_background(&installed);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freehand_skill_is_embedded_and_installed_at_discovery_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (target, contents) = SKILL_DIRS.iter()
+            .find(|(dir, _)| *dir == "~/.freehand/skills/pickbrain").unwrap();
+        assert_eq!(*contents, SKILL_FREEHAND);
+        assert!(contents.starts_with("---\nname: pickbrain\ndescription:"));
+        assert!(contents.contains("--type freehand"));
+        let dir = home.path().join(target.strip_prefix("~/").unwrap());
+        install_skill(&dir, contents).unwrap();
+        let path = home.path().join(".freehand/skills/pickbrain/SKILL.md");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), SKILL_FREEHAND);
+    }
+
+    #[test]
+    fn all_agent_skills_document_freehand_support() {
+        for (dir, contents) in SKILL_DIRS {
+            assert!(contents.contains("Freehand"), "{dir} must mention Freehand");
+            assert!(
+                contents.contains("--type freehand") || contents.contains(r#""source": "freehand""#),
+                "{dir} must show how to search Freehand history",
+            );
+            assert!(contents.contains("EXTRA_FREEHAND_DIRS"), "{dir} must document extra Freehand directories");
+            assert!(contents.contains("freehand --resume"), "{dir} must document resuming Freehand sessions");
+        }
+        assert!(PI_EXTENSION.contains("codex, freehand, gemini"));
+    }
+
+    #[test]
+    fn skill_reinstall_replaces_legacy_lowercase_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("skill.md"), "outdated skill").unwrap();
+        install_skill(dir.path(), SKILL_FREEHAND).unwrap();
+        install_skill(dir.path(), SKILL_FREEHAND).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("SKILL.md")).unwrap(), SKILL_FREEHAND);
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("SKILL.md")]);
+    }
 }

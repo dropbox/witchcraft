@@ -164,7 +164,8 @@ impl Sources {
                 let Ok(kind) = entry.file_type() else { continue; };
                 if kind.is_dir() {
                     directories.push(path);
-                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl" || ext == "md") {
+                } else if kind.is_file() && (path.extension().is_some_and(|ext| ext == "jsonl" || ext == "md")
+                    || path.file_name().is_some_and(|name| name == "session.json")) {
                     if let Ok(metadata) = entry.metadata() {
                         files.insert(path, (metadata.len(), metadata.ctime(), metadata.ctime_nsec()));
                     }
@@ -182,7 +183,7 @@ impl Sources {
         anyhow::ensure!(home.is_dir(), "home directory does not exist: {}", home.display());
         let mut roots = Vec::new();
         for (default, extra) in [(".claude", "EXTRA_CLAUDE_DIRS"),
-            (".codex", "EXTRA_CODEX_DIRS"), (".pi/agent", "EXTRA_PI_DIRS"),
+            (".codex", "EXTRA_CODEX_DIRS"), (".freehand", "EXTRA_FREEHAND_DIRS"), (".pi/agent", "EXTRA_PI_DIRS"),
             (".gemini/antigravity/brain", "EXTRA_GEMINI_DIRS")] {
             roots.push(normalize(&home.join(default)));
             if let Some(extra) = env::var_os(extra) {
@@ -231,7 +232,7 @@ impl Sources {
             return path.components().any(|part| part.as_os_str().to_string_lossy().ends_with(".indexeddb.blob"));
         }
         path.is_dir() || path.extension().is_some_and(|ext| ext == "jsonl" || ext == "md")
-            || path.file_name().is_some_and(|name| name == "pickbrain.remote")
+            || path.file_name().is_some_and(|name| name == "pickbrain.remote" || name == "session.json")
             || path.extension().is_none()
     }
 
@@ -482,7 +483,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let state = root.join(".pickbrain");
         let remote = state.join("remote-codex");
-        let sources = Sources { roots: vec![root.join(".codex"), remote.clone()], state: state.clone(), slack: None,
+        let sources = Sources { roots: vec![root.join(".codex"), root.join(".freehand"), remote.clone()], state: state.clone(), slack: None,
             browsers: vec![(Browser::Firefox, root.join("firefox")), (Browser::Chromium("Chrome"), root.join("chrome"))] };
         let chrome = root.join("chrome/Profile 1");
         std::fs::create_dir_all(&chrome).unwrap();
@@ -496,6 +497,11 @@ mod tests {
         assert!(!sources.relevant_path(&root.join("firefox/default/cookies.sqlite")));
         assert!(sources.relevant_path(&root.join(".codex/sessions/new.jsonl")));
         assert!(sources.relevant_path(&remote.join("sessions/new.jsonl")));
+        assert!(sources.relevant_path(&root.join(".freehand/sessions/id/log/journal.jsonl")));
+        assert!(sources.relevant_path(&root.join(".freehand/sessions/id/session.json")));
+        assert!(!sources.relevant_path(&root.join(".freehand/sessions/id/transcript.json")));
+        assert!(!sources.relevant_path(&root.join(".freehand/auth.json")));
+        assert!(!sources.relevant_path(&root.join(".freehand/pickbrain.watermark")));
         assert!(!sources.relevant_path(&state.join("pickbrain.db")));
         assert!(!sources.relevant_path(&root.join(".codex/pickbrain.watermark")));
         assert!(!sources.relevant_path(&root.join(".codex/auth.json")));

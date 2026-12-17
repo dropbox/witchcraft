@@ -1,6 +1,6 @@
 ---
 name: pickbrain
-description: Search the user's personal knowledge base, including browser bookmarks, saved papers, arXiv and alphaXiv abstracts, AI coding sessions, and Slack. Use when the user wants to find something they bookmarked, saved, previously read, or discussed.
+description: Search the user's personal knowledge base, including browser bookmarks, saved papers, arXiv and alphaXiv abstracts, Freehand and other AI coding sessions, and Slack. Use when the user wants to find something they bookmarked, saved, previously read, or discussed.
 ---
 
 # Pickbrain — Recall for Pi
@@ -8,7 +8,7 @@ description: Search the user's personal knowledge base, including browser bookma
 Use `pickbrain_search` first for personal recall. Choose the source from the request:
 
 - “Find a paper in my bookmarks” or “find that link I saved” → `type: "bookmarks"`. Search by topic even if the user doesn't remember the title.
-- “What did we discuss about X?” → `type: "pi"` by default, or the named source if specified.
+- “What did we discuss about X?” → `type: "pi"` by default, or the named source if specified (for example, `type: "freehand"` for Freehand history).
 - “Where did I see something about X?” → `allSources: true` when the source is unknown. This searches indexed material, not browsing history.
 
 ## Preferred Pi Usage
@@ -25,7 +25,8 @@ Examples:
 - Search Pi history: `{ "query": "auth middleware fix" }`
 - Search current Pi session: `{ "query": "install target", "current": true }`
 - Exclude current Pi session: `{ "query": "dropbox witchcraft", "excludeCurrent": true }`
-- Search all coding agents: `{ "query": "extension api", "type": "pi,claude,codex" }`
+- Search Freehand history: `{ "query": "auth middleware fix", "type": "freehand" }`
+- Search all coding agents: `{ "query": "extension api", "type": "pi,claude,codex,freehand,gemini" }`
 - Find a saved paper by topic: `{ "query": "memory-efficient attention", "type": "bookmarks" }`
 - Search everything, including Slack and bookmarks: `{ "query": "launch plan", "allSources": true }`
 - Dump a session: `{ "dump": "<session-id>", "turns": "2-4" }`
@@ -41,7 +42,8 @@ The Pi extension also registers:
 This searches Pi sessions by default. Pass flags to override:
 
 ```text
-/pickbrain --type pi,claude,codex auth middleware
+/pickbrain --type freehand auth middleware
+/pickbrain --type pi,claude,codex,freehand,gemini auth middleware
 /pickbrain --type bookmarks memory-efficient attention
 /pickbrain --dump <session-id> --turns 2-4
 ```
@@ -52,6 +54,7 @@ If the tool is unavailable, run `pickbrain` via Bash:
 
 ```bash
 pickbrain -q --type pi "$ARGUMENTS"          # Pi discussions
+pickbrain -q --type freehand "$ARGUMENTS"    # Freehand history
 pickbrain -q --type bookmarks "$ARGUMENTS"   # saved links and papers
 pickbrain -q "$ARGUMENTS"                    # unknown source
 ```
@@ -65,7 +68,7 @@ For bookmarks, use `type: "bookmarks"` (CLI: `--type bookmarks`). Search saved t
 Session results include:
 
 - timestamp and project directory
-- source: usually `pi`, or `claude`, `codex`, `slack` if requested
+- source: usually `pi`, or `claude`, `codex`, `freehand`, `gemini`, `slack` if requested
 - session ID and turn number
 - relevant matching text
 
@@ -88,6 +91,8 @@ pickbrain -q -n 20 "<query>"
 
 ## Notes
 
+- Freehand sessions are indexed from `~/.freehand/sessions/<id>/log/journal.jsonl`, not the editable model context. Compaction does not erase their history; rewound interactions are removed when reindexed. Set `EXTRA_FREEHAND_DIRS` to include additional `.freehand` directories.
+- To resume a Freehand result, give the user `freehand --resume <session-id>`; do not launch an interactive agent from a tool yourself.
 - The database lives at `~/.pickbrain/pickbrain.db`.
 - Results are ranked by semantic similarity and may not contain exact query words.
 - For best Pi integration, keep the Pi extension installed in `~/.pi/agent/extensions/pickbrain/`.

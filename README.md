@@ -105,7 +105,7 @@ standard with sqlite.
 # Pickbrain: semantic search over your AI coding sessions #
 
 Included as an example is **pickbrain** (screenshot above), a CLI that indexes
-your Pi, Claude Code, and OpenAI Codex session transcripts, memory files, and
+your Pi, Claude Code, Freehand, and OpenAI Codex session transcripts, memory files, and
 authored documents into a Witchcraft database for fast semantic search. Ever
 wondered "what was that conversation where I fixed the auth middleware?" —
 pickbrain finds it, and lets you resume the session directly.
@@ -119,9 +119,11 @@ make pickbrain
 ./pickbrain --mcp                  # run long-lived stdio MCP server (see examples/pickbrain/gemini_mcp.json)
 ```
 
+Freehand sessions are read from `~/.freehand/sessions/<id>/log/journal.jsonl`, using `session.json` for project and title metadata. The journal preserves messages even after Freehand edits or compacts its model context. Search only these sessions with `--type freehand`; press `r` on a result to resume it with `freehand --resume <id>`.
+
 Pickbrain indexes web bookmarks by title from local Firefox, Chrome, Chromium, Brave, Edge, and Vivaldi profiles, even while the browsers are running. It never requests ordinary bookmarked pages. For arXiv and alphaXiv papers it requests the abstract from arXiv. Requests use the paper ID, not the saved title or query parameters. The title and abstract are indexed together. Lookups (including failures) are cached in the index, so the first ingest can take several minutes for a large paper collection. Failed lookups leave the title searchable. Press `r` in a bookmark's detail view to open the saved URL. To skip bookmarks, specify the sources you want with `--type`.
 
-Set `PRE_INGEST_COMMAND` to a shell command that runs before pickbrain checks for new sessions (for example, an `rsync` from another host). Set `EXTRA_CODEX_DIRS`, `EXTRA_CLAUDE_DIRS`, or `EXTRA_PI_DIRS` to additional data directories separated by `:` on Unix or `;` on Windows. Each entry should have the same layout as `~/.codex`, `~/.claude`, or `~/.pi/agent`, respectively. Pickbrain scans these alongside the default directories.
+Set `PRE_INGEST_COMMAND` to a shell command that runs before pickbrain checks for new sessions (for example, an `rsync` from another host). Set `EXTRA_CODEX_DIRS`, `EXTRA_CLAUDE_DIRS`, `EXTRA_FREEHAND_DIRS`, or `EXTRA_PI_DIRS` to additional data directories separated by `:` on Unix or `;` on Windows. Each entry should have the same layout as `~/.codex`, `~/.claude`, `~/.freehand`, or `~/.pi/agent`, respectively. Pickbrain scans these alongside the default directories.
 
 `scripts/sync_codex_sessions.sh` takes an SSH host and an absolute local directory. It copies only session `*.jsonl` files and writes the host to `pickbrain.remote`. Pickbrain labels those results as downloaded; press `r` in the browser to see the SSH command for that host.
 
@@ -134,11 +136,13 @@ For an existing extra Codex directory, put its SSH host name in `<extra-codex-di
 
 The source lives in `examples/pickbrain/` and demonstrates how to use
 Witchcraft as a library: document ingestion, embedding, indexing, and hybrid
-search. To install pickbrain as a skill/extension for Pi and as a skill for both Claude Code and Codex:
+search. To install pickbrain as a skill/extension for Pi and as a skill for Claude Code, Codex, Freehand, and Gemini:
 
 ```
 make pickbrain-install
 ```
+
+`pickbrain --install` also works with a prebuilt binary. The Freehand skill is installed at `~/.freehand/skills/pickbrain/SKILL.md`.
 
 For automatic ingestion, run Pickbrain in watcher mode:
 
@@ -147,7 +151,7 @@ make pickbrain
 ./pickbrain --watch
 ```
 
-`pickbrain --watch` watches local Claude, Codex, and Pi directories, configured extra
+`pickbrain --watch` watches local Claude, Codex, Freehand, and Pi directories, configured extra
 directories, browser bookmark files, and Slack's IndexedDB blobs on macOS. It uses native notifications,
 waits for 30 seconds without changes, and caps the delay at five minutes.
 Firefox stores bookmarks and browsing history together, so its first detected
@@ -207,7 +211,7 @@ periodic synchronization job, since local filesystem notifications cannot detect
 changes on those hosts.
 
 This puts the binary on your `PATH` and installs the skill/extension definitions so
-you can use pickbrain directly from Pi, Claude Code, or Codex to answer questions requiring
+you can use pickbrain directly from Pi, Claude Code, Codex, Freehand, or Gemini to answer questions requiring
 global knowledge of all your projects:
 
 ![skill](skill.png)

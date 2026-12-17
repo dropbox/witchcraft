@@ -151,11 +151,11 @@ export default function (pi: ExtensionAPI) {
 		name: "pickbrain_search",
 		label: "Pickbrain",
 		description:
-			"Search the user's personal knowledge base: browser bookmarks, saved papers, AI coding sessions, and Slack. Use type 'bookmarks' for saved titles and available arXiv and alphaXiv abstracts. Defaults to Pi sessions.",
+			"Search the user's personal knowledge base: browser bookmarks, saved papers, AI coding sessions (Pi, Claude Code, Codex, Freehand, and Gemini), and Slack. Use type 'bookmarks' for saved titles and available arXiv and alphaXiv abstracts. Defaults to Pi sessions.",
 		promptSnippet: "Find saved links, bookmarked papers, abstracts, and past discussions in the user's personal knowledge base",
 		promptGuidelines: [
 			"Use pickbrain_search first for bookmarked pages, saved links, or saved papers. Set type to 'bookmarks', search by topic, and cite the saved title and URL.",
-			"Use pickbrain_search with type 'pi' (the default) for prior Pi discussions. For a named source, set type to that source.",
+			"Use pickbrain_search with type 'pi' (the default) for prior Pi discussions. For a named source, set type to that source (e.g. 'freehand' for Freehand history).",
 			"For 'where did I see or read this?' with no known source, use pickbrain_search with allSources: true. This searches indexed sources, not browsing history.",
 		],
 		parameters: Type.Object({
@@ -163,7 +163,7 @@ export default function (pi: ExtensionAPI) {
 			current: Type.Optional(Type.Boolean({ description: "Search only the current Pi session." })),
 			excludeCurrent: Type.Optional(Type.Boolean({ description: "Exclude the current Pi session." })),
 			session: Type.Optional(Type.String({ description: "Session id, Slack channel, or thr:<timestamp> to search within." })),
-			type: Type.Optional(Type.String({ description: "Source filter, e.g. pi, claude, codex, gemini, slack, bookmarks, all, or comma-separated." })),
+			type: Type.Optional(Type.String({ description: "Source filter, e.g. pi, claude, codex, freehand, gemini, slack, bookmarks, all, or comma-separated." })),
 			allSources: Type.Optional(Type.Boolean({ description: "Search all sources instead of defaulting to Pi sessions." })),
 			since: Type.Optional(Type.String({ description: "Recent-history filter like 24h, 7d, or 2w." })),
 			branch: Type.Optional(Type.String({ description: "Git branch filter. Use . for the current branch." })),

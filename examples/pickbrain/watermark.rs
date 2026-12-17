@@ -71,6 +71,10 @@ pub fn pi_path() -> PathBuf {
     watermark_path(".pi/agent")
 }
 
+pub fn freehand_path() -> PathBuf {
+    watermark_path(".freehand")
+}
+
 pub fn gemini_path() -> PathBuf {
     watermark_path(".gemini/antigravity")
 }
