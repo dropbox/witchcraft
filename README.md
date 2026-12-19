@@ -67,6 +67,9 @@ a `NOTICE` identifying our modifications, and `SHA256SUMS` for verifying downloa
 Existing local assets are kept. To use your own checkpoint, export it with
 `env/bin/python scripts/export_modernbert.py <checkpoint> assets`, then quantize
 it with `cargo run -p quantize --release -- assets/modernbert.safetensors assets/modernbert.gguf`.
+The converter streams tensor data in fixed-size chunks rather than loading the
+whole model into RAM. It writes to a temporary file beside the output and only
+replaces the output after conversion succeeds.
 
 For Google's original XTR model, run `make warp-cli ENCODER=t5-quantized`;
 the included Python scripts download its weights from Hugging Face and

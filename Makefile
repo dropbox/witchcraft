@@ -248,6 +248,7 @@ module: prereqs neso-kernels-metal neso-kernels-metal-nosimd download
 	ln -sf target/release/warp-macos-universal.node warp.node
 
 test: prereqs download pickbrain-test
+	cargo test --release -p quantize
 	RUST_LOG=debug cargo llvm-cov nextest --release --features napi,$(CLI_FEATURES) --lcov --output-path lcov.info
 
 #genhtml lcov.info
