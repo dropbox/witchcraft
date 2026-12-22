@@ -5,11 +5,17 @@ description: Search past Freehand and other coding-agent sessions, Slack convers
 
 # Pickbrain — Recall for Freehand
 
-Use `pickbrain` through the `bash` tool to find the user's previous discussions and saved material. Pickbrain automatically ingests new sessions before searching; no manual indexing step is needed.
+## MCP search
 
-## Search
+Prefer the persistent Pickbrain MCP server (`pickbrain --mcp`) to avoid starting a new process for each query. Use `search_knowledge` with a nonempty `query` and one optional `source`. Omit `source` when the user doesn't know where they saw something. For saved links and papers, use `{"source": "bookmarks", "query": "memory-efficient attention"}` and cite the saved title and URL.
 
-Choose the source from the request:
+Read surrounding turns with `read_session` using the returned `session_id` and a narrow `turns` range such as `"2-4"`. Use `list_recent_sessions` or `list_projects` for browsing. MCP searches the existing index; run `pickbrain` to refresh it or `pickbrain --watch` to keep it current.
+
+For prior Freehand discussions, use `{"source": "freehand", "query": "auth middleware fix"}`.
+
+## CLI fallback
+
+Use the Bash examples below only when MCP is unavailable or lacks the requested filter. The CLI ingests new sessions before searching. Choose the source from the request:
 
 ```bash
 pickbrain -q -n 10 --type freehand "auth middleware fix"  # Freehand history

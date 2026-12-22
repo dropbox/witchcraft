@@ -1,7 +1,7 @@
 ---
 name: pickbrain
 description: Search Pi, Claude Code, Codex, Freehand, Gemini, and Slack conversations, memories, authored files, browser bookmark titles, and available arXiv and alphaXiv abstracts. Use for requests like "what did we discuss about X?", "find where we fixed Y", or "find the paper I bookmarked about sparse attention".
-allowed-tools: Bash
+allowed-tools: Bash mcp__pickbrain__search_knowledge mcp__pickbrain__read_session mcp__pickbrain__list_recent_sessions mcp__pickbrain__list_projects
 ---
 
 # Pickbrain — Semantic Search for Coding History, Slack, and Bookmarks
@@ -20,9 +20,15 @@ ln -sf "$(pwd)/pickbrain" ~/bin/pickbrain
 
 The binary embeds its own model weights (`embed-assets` feature), so no separate assets directory is needed.
 
-## Usage
+## MCP search
 
-Run `pickbrain` via Bash with the user's query:
+Prefer the persistent Pickbrain MCP server (`pickbrain --mcp`) to avoid starting a new process for each query. Use `search_knowledge` with a nonempty `query` and one optional `source`. Omit `source` when the user doesn't know where they saw something. For saved links and papers, use `{"source": "bookmarks", "query": "memory-efficient attention"}` and cite the saved title and URL.
+
+Read surrounding turns with `read_session` using the returned `session_id` and a narrow `turns` range such as `"2-4"`. Use `list_recent_sessions` or `list_projects` for browsing. MCP searches the existing index; run `pickbrain` to refresh it or `pickbrain --watch` to keep it current.
+
+## CLI fallback
+
+Use the Bash examples below only when MCP is unavailable or lacks the requested filter. Run `pickbrain` with the user’s query:
 
 ```bash
 pickbrain "$ARGUMENTS"

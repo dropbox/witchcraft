@@ -5,52 +5,19 @@ description: Search the user's personal knowledge base, including browser bookma
 
 # Pickbrain — Recall for Pi
 
-Use `pickbrain_search` first for personal recall. Choose the source from the request:
+Prefer the persistent Pickbrain MCP server (`pickbrain --mcp`) to avoid starting a new process for each query. Use `search_knowledge` with a nonempty `query` and one optional `source`. Omit `source` when the user doesn't know where they saw something. For saved links and papers, use `{"source": "bookmarks", "query": "memory-efficient attention"}` and cite the saved title and URL.
 
-- “Find a paper in my bookmarks” or “find that link I saved” → `type: "bookmarks"`. Search by topic even if the user doesn't remember the title.
-- “What did we discuss about X?” → `type: "pi"` by default, or the named source if specified (for example, `type: "freehand"` for Freehand history).
-- “Where did I see something about X?” → `allSources: true` when the source is unknown. This searches indexed material, not browsing history.
+Read surrounding turns with `read_session` using the returned `session_id` and a narrow `turns` range such as `"2-4"`. Use `list_recent_sessions` or `list_projects` for browsing. MCP searches the existing index; run `pickbrain` to refresh it or `pickbrain --watch` to keep it current.
 
-## Preferred Pi Usage
+For prior Pi discussions, explicitly set `source: "pi"`. Use the named source instead when specified (e.g. `"freehand"`). With Pi's default MCP exposure, inspect `return await api("mcp__pickbrain")` in codemode, then call:
 
-If the `pickbrain_search` tool is available, use it first. It automatically:
-
-- defaults to `type: "pi"`
-- passes the current Pi session to pickbrain
-- suppresses ingest progress noise
-- limits results to a small useful set unless asked otherwise
-
-Examples:
-
-- Search Pi history: `{ "query": "auth middleware fix" }`
-- Search current Pi session: `{ "query": "install target", "current": true }`
-- Exclude current Pi session: `{ "query": "dropbox witchcraft", "excludeCurrent": true }`
-- Search Freehand history: `{ "query": "auth middleware fix", "type": "freehand" }`
-- Search all coding agents: `{ "query": "extension api", "type": "pi,claude,codex,freehand,gemini" }`
-- Find a saved paper by topic: `{ "query": "memory-efficient attention", "type": "bookmarks" }`
-- Search everything, including Slack and bookmarks: `{ "query": "launch plan", "allSources": true }`
-- Dump a session: `{ "dump": "<session-id>", "turns": "2-4" }`
-
-## Slash Command
-
-The Pi extension also registers:
-
-```text
-/pickbrain <query>
+```js
+return await tools.mcp__pickbrain__search_knowledge({query: "auth middleware fix", source: "pi"})
 ```
 
-This searches Pi sessions by default. Pass flags to override:
+## CLI fallback
 
-```text
-/pickbrain --type freehand auth middleware
-/pickbrain --type pi,claude,codex,freehand,gemini auth middleware
-/pickbrain --type bookmarks memory-efficient attention
-/pickbrain --dump <session-id> --turns 2-4
-```
-
-## Bash Fallback
-
-If the tool is unavailable, run `pickbrain` via Bash:
+Use Bash if MCP is unavailable or for CLI-only filters such as `--current`, `--exclude-current`, or comma-separated sources.
 
 ```bash
 pickbrain -q --type pi "$ARGUMENTS"          # Pi discussions
@@ -63,7 +30,7 @@ Pickbrain automatically ingests new sessions before each search. First run can t
 
 ## Interpreting Results
 
-For bookmarks, use `type: "bookmarks"` (CLI: `--type bookmarks`). Search saved titles and available arXiv and alphaXiv abstracts, not full papers or ordinary page contents. Cite the saved title and URL. The result also identifies the browser.
+For bookmarks, use `source: "bookmarks"` (CLI: `--type bookmarks`). Search saved titles and available arXiv and alphaXiv abstracts, not full papers or ordinary page contents. Cite the saved title and URL. The result also identifies the browser.
 
 Session results include:
 
@@ -72,7 +39,7 @@ Session results include:
 - session ID and turn number
 - relevant matching text
 
-Present results as a concise summary and quote the most relevant excerpts. To dig deeper:
+Present results as a concise summary and quote the most relevant excerpts. For the CLI equivalent of `read_session`:
 
 ```bash
 pickbrain -q --dump <session-id> --turns <start>-<end>
@@ -95,4 +62,3 @@ pickbrain -q -n 20 "<query>"
 - To resume a Freehand result, give the user `freehand --resume <session-id>`; do not launch an interactive agent from a tool yourself.
 - The database lives at `~/.pickbrain/pickbrain.db`.
 - Results are ranked by semantic similarity and may not contain exact query words.
-- For best Pi integration, keep the Pi extension installed in `~/.pi/agent/extensions/pickbrain/`.

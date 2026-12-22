@@ -7,9 +7,15 @@ description: Search Pi, Claude Code, Codex, Freehand, Gemini, and Slack conversa
 
 Search past Pi, Claude Code, Codex, Freehand, and Gemini conversations, memory files, authored files, and browser bookmarks using semantic search.
 
-## Usage
+## MCP search
 
-Run `pickbrain` with the user's query:
+Prefer the persistent Pickbrain MCP server (`pickbrain --mcp`) to avoid starting a new process for each query. Use `search_knowledge` with a nonempty `query` and one optional `source`. Omit `source` when the user doesn't know where they saw something. For saved links and papers, use `{"source": "bookmarks", "query": "memory-efficient attention"}` and cite the saved title and URL.
+
+Read surrounding turns with `read_session` using the returned `session_id` and a narrow `turns` range such as `"2-4"`. Use `list_recent_sessions` or `list_projects` for browsing. MCP searches the existing index; run `pickbrain` to refresh it or `pickbrain --watch` to keep it current.
+
+## CLI fallback
+
+Use the Bash examples below only when MCP is unavailable or lacks the requested filter. Run `pickbrain` with the user’s query:
 
 ```bash
 pickbrain "$ARGUMENTS"
