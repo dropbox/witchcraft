@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 const DEFAULT_READ_TURN_WINDOW: usize = 20;
 const MAX_READ_SESSION_CHARS: usize = 32_000;
 const MAX_SEARCH_INTERACTION_CHARS: usize = 2_000;
-const VALID_SOURCES: &[&str] = &["gemini", "claude", "codex", "freehand", "pi", "slack", "bookmarks"];
+use crate::VALID_SOURCES;
 
 #[derive(Debug, Clone)]
 pub enum ToolError {

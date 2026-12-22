@@ -196,6 +196,23 @@ fn process_is_running(_pid: u32) -> bool {
     true
 }
 
+const VALID_SOURCES: &[&str] = &["claude", "codex", "freehand", "gemini", "pi", "slack", "bookmarks"];
+
+fn parse_type_filter(value: Option<&str>) -> Result<Vec<String>> {
+    let value = value.filter(|v| !v.starts_with('-')).with_context(|| {
+        format!("--type requires a source (choose from {})", VALID_SOURCES.join(", "))
+    })?;
+    value.split(',').map(|part| {
+        let source = part.trim();
+        anyhow::ensure!(
+            VALID_SOURCES.contains(&source),
+            "invalid --type value '{source}': expected one of {}",
+            VALID_SOURCES.join(", ")
+        );
+        Ok(source.to_owned())
+    }).collect()
+}
+
 fn wants_source(types: &[String], source: &str) -> bool {
     types.is_empty() || types.iter().any(|t| t == source)
 }
@@ -2688,7 +2705,7 @@ fn main() -> Result<()> {
                 eprintln!("  --exclude-current    exclude the calling session");
                 eprintln!("  --session ID         search within a session, channel, or thread");
                 eprintln!("  --since 24h|7d|2w    only search recent history");
-                eprintln!("  --type claude,codex,freehand,gemini,pi,slack,bookmarks  filter by source");
+                eprintln!("  --type {}  filter by source", VALID_SOURCES.join(","));
                 eprintln!("  --log-level LEVEL    log level: error, warn, info, debug (default: info)");
                 eprintln!("  -q, --quiet          suppress ingest progress output");
                 eprintln!("  --ingest-only        ingest and index, then exit without searching");
@@ -2765,14 +2782,7 @@ fn main() -> Result<()> {
                 }
             }
             "--type" => {
-                if let Some(val) = iter.next() {
-                    for t in val.split(',') {
-                        let t = t.trim();
-                        if !t.is_empty() {
-                            type_filter.push(t.to_string());
-                        }
-                    }
-                }
+                type_filter.extend(parse_type_filter(iter.next().map(String::as_str))?);
             }
             "-n" => {
                 if let Some(val) = iter.next() {
@@ -2990,6 +3000,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_filter_validates_every_source() {
+        assert_eq!(parse_type_filter(Some("pi, bookmarks")).unwrap(), ["pi", "bookmarks"]);
+        for value in [None, Some(""), Some("--quiet"), Some("pi,"), Some("pi,bookmark")] {
+            assert!(parse_type_filter(value).is_err());
+        }
+        let error = parse_type_filter(Some("bookmark")).unwrap_err().to_string();
+        assert!(error.contains("'bookmark'") && error.contains("bookmarks"));
+    }
 
     #[test]
     fn ingest_summary_reports_only_active_sources() {
