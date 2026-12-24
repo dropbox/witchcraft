@@ -761,7 +761,7 @@ pub(crate) fn build_sql_filter_with_project(
             statement_type: SqlStatementType::Condition,
             condition: Some(SqlConditionInternal {
                 key: "$.session_id".to_string(),
-                operator: SqlOperator::NotEquals,
+                operator: SqlOperator::IsNot,
                 value: Some(SqlValue::String(id.clone())),
             }),
             logic: None,
@@ -3150,6 +3150,28 @@ mod tests {
         assert_eq!(f.statement_type, SqlStatementType::Group);
         assert_eq!(f.logic, Some(SqlLogic::And));
         assert_eq!(f.statements.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_build_sql_filter_exclude_keeps_documents_without_session() -> Result<()> {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch("CREATE TABLE document (uuid TEXT, metadata TEXT);")?;
+        for (uuid, meta) in [
+            ("excluded", serde_json::json!({"source": "claude", "session_id": "a"})),
+            ("also-excluded", serde_json::json!({"source": "codex", "session_id": "b"})),
+            ("session", serde_json::json!({"source": "codex", "session_id": "c"})),
+            ("memory", serde_json::json!({"source": "claude", "path": "/p/memory/notes.md"})),
+            ("config", serde_json::json!({"source": "claude", "path": "/p/CLAUDE.md"})),
+        ] {
+            conn.execute("INSERT INTO document VALUES (?1, ?2)", rusqlite::params![uuid, meta.to_string()])?;
+        }
+        let filter = build_sql_filter(None, None, &["a".into(), "b".into()], None, &[], false, false, false);
+        let (sql, params) = witchcraft::sql_generator::build_filter_sql_and_params(filter.as_ref())?;
+        let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| &**p).collect();
+        let mut stmt = conn.prepare(&format!("SELECT uuid FROM document WHERE {sql} ORDER BY uuid"))?;
+        let uuids = stmt.query_map(refs.as_slice(), |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(uuids, ["config", "memory", "session"]);
+        Ok(())
     }
 
     #[test]
