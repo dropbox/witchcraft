@@ -78,6 +78,8 @@ jobs:
       - name: Stage pickbrain
         run: |
           version="${GITHUB_REF_NAME#v}"
+          # Pull request refs look like "123/merge"; a slash would break the path.
+          version="${version//\//-}"
           mkdir -p dist
           # Homebrew formulas expect a tarball with a versioned name, not a bare
           # Mach-O (actions/upload-artifact handles binary paths poorly).
