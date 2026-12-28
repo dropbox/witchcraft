@@ -17,6 +17,7 @@ pub enum SqlOperator {
     Like,
     NotLike,
     Exists,
+    IsNot,
 }
 
 /// Logical operators for combining conditions

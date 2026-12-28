@@ -13,6 +13,7 @@ pub fn sql_operator_to_string(op: &SqlOperator) -> &'static str {
         SqlOperator::Like => "LIKE",
         SqlOperator::NotLike => "NOT LIKE",
         SqlOperator::Exists => "IS NOT NULL",
+        SqlOperator::IsNot => "IS NOT",
     }
 }
 
@@ -128,6 +129,7 @@ mod tests {
         assert_eq!(sql_operator_to_string(&SqlOperator::Like), "LIKE");
         assert_eq!(sql_operator_to_string(&SqlOperator::NotLike), "NOT LIKE");
         assert_eq!(sql_operator_to_string(&SqlOperator::Exists), "IS NOT NULL");
+        assert_eq!(sql_operator_to_string(&SqlOperator::IsNot), "IS NOT");
     }
 
     #[test]
