@@ -678,6 +678,7 @@ pub fn ingest_claude_code(
     let mut authored_count = 0usize;
     let mut config_count = 0usize;
     let mut ingested_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut complete = true;
 
     let mut entries: Vec<_> = dirs.iter()
         .flat_map(|root| {
@@ -709,13 +710,16 @@ pub fn ingest_claude_code(
         let mut authored_paths: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
         for jsonl_path in &jsonl_files {
-            if !watermark::file_newer_than(jsonl_path, wm_ts) {
-                continue;
-            }
             if let Some(skip_id) = skip_session {
-                if jsonl_path.file_stem().is_some_and(|s| s == skip_id) {
+                if !skip_id.is_empty() && jsonl_path.file_stem().is_some_and(|s| s == skip_id) {
+                    // Keep the shared watermark behind a skipped active session
+                    // so its updates are still ingested once the skip expires.
+                    complete = false;
                     continue;
                 }
+            }
+            if !watermark::file_newer_than(jsonl_path, wm_ts) {
+                continue;
             }
             let mtime_ms = file_mtime_ms(jsonl_path).unwrap_or(0);
             crate::print_ingest_path(&jsonl_path, quiet);
@@ -727,6 +731,7 @@ pub fn ingest_claude_code(
             match ingest_session(db, jsonl_path, &project_name, mtime_ms) {
                 Ok(n) => session_count += n,
                 Err(e) => {
+                    complete = false;
                     log::warn!("failed to ingest {}: {e}", jsonl_path.display());
                 }
             }
@@ -754,6 +759,7 @@ pub fn ingest_claude_code(
                     Ok(true) => memory_count += 1,
                     Ok(false) => {}
                     Err(e) => {
+                        complete = false;
                         log::warn!("failed to ingest memory {}: {e}", md_path.display());
                     }
                 }
@@ -774,6 +780,7 @@ pub fn ingest_claude_code(
                 Ok(true) => authored_count += 1,
                 Ok(false) => {}
                 Err(e) => {
+                    complete = false;
                     log::warn!("failed to ingest authored {}: {e}", md_path.display());
                 }
             }
@@ -794,14 +801,17 @@ pub fn ingest_claude_code(
                 Ok(true) => config_count += 1,
                 Ok(false) => {}
                 Err(e) => {
+                    complete = false;
                     log::warn!("failed to ingest config {}: {e}", config_path.display());
                 }
             }
         }
     }
 
-    watermark::touch(&wm_path);
-    watermark::record_dirs("claude", &dirs);
+    if complete {
+        watermark::touch(&wm_path);
+        watermark::record_dirs("claude", &dirs);
+    }
     Ok((session_count, memory_count, authored_count, config_count))
 }
 
@@ -1007,5 +1017,96 @@ mod tests {
 
         let high = chunks.iter().find(|c| c.contains("## High priority")).unwrap();
         assert!(high.contains("Remove internal docs"), "High priority heading should include its list items");
+    }
+
+    #[test]
+    fn claude_skipped_session_stays_pending() {
+        const CHILD_ENV: &str = "PICKBRAIN_CLAUDE_WATERMARK_TEST";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "claude_code::tests::claude_skipped_session_stays_pending",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("HOME", home.path())
+                .env("PICKBRAIN_DIR", home.path().join(".pickbrain"))
+                .env_remove("EXTRA_CLAUDE_DIRS")
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated watermark regression test failed");
+            return;
+        }
+
+        let project_dir = crate::home_dir().join(".claude/projects/-tmp-pickbrain-test");
+        fs::create_dir_all(&project_dir).unwrap();
+        let active = project_dir.join("active.jsonl");
+        fs::write(
+            &active,
+            format!(
+                "{}\n",
+                jsonl_line("user", "user", "Original request", "2026-01-01T00:00:01Z", None, None)
+            ),
+        )
+        .unwrap();
+
+        let mut db = DB::new(crate::pickbrain_dir().join("test.db")).unwrap();
+        assert_eq!(ingest_claude_code(&mut db, None, true).unwrap().0, 1);
+
+        let wm_path = watermark::claude_path();
+        fs::File::open(&wm_path)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let previous_wm = watermark::mtime_ms(&wm_path);
+        assert!(watermark::is_fresh(&wm_path, 10 * 60 * 1000));
+
+        let mut file = fs::OpenOptions::new().append(true).open(&active).unwrap();
+        writeln!(
+            file,
+            "{}",
+            jsonl_line(
+                "assistant",
+                "assistant",
+                "New active-session answer",
+                "2026-01-01T00:00:02Z",
+                None,
+                None
+            )
+        )
+        .unwrap();
+        let other = project_dir.join("other.jsonl");
+        fs::write(
+            &other,
+            format!(
+                "{}\n",
+                jsonl_line("user", "user", "Other session request", "2026-01-01T00:00:03Z", None, None)
+            ),
+        )
+        .unwrap();
+
+        let bodies = |db: &DB| -> Vec<String> {
+            let mut stmt = db.query("SELECT body FROM document").unwrap();
+            stmt.query_map((), |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        assert!(has_work(Some("active")).unwrap());
+        assert_eq!(ingest_claude_code(&mut db, Some("active"), true).unwrap().0, 1);
+        assert!(!bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert_eq!(watermark::mtime_ms(&wm_path), previous_wm);
+        assert!(has_work(None).unwrap(), "the skipped session must remain pending");
+
+        assert_eq!(ingest_claude_code(&mut db, None, true).unwrap().0, 2);
+        assert!(bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert!(watermark::mtime_ms(&wm_path) > previous_wm);
+        assert!(!has_work(None).unwrap());
     }
 }

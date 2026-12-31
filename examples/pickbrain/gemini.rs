@@ -130,6 +130,7 @@ pub fn ingest_gemini(
     let dirs = gemini_dirs();
     let wm_path = watermark::gemini_path();
     let mut count = 0;
+    let mut complete = true;
 
     for root in &dirs {
         let brain_dir = root.join("brain");
@@ -149,7 +150,10 @@ pub fn ingest_gemini(
                 continue;
             }
             if let Some(skip) = skip_session {
-                if path.file_name().is_some_and(|f| f == skip) {
+                if !skip.is_empty() && path.file_name().is_some_and(|f| f == skip) {
+                    // Keep the shared watermark behind a skipped active session
+                    // so its updates are still ingested once the skip expires.
+                    complete = false;
                     continue;
                 }
             }
@@ -174,6 +178,7 @@ pub fn ingest_gemini(
                 match parse_and_insert(db, &target, mtime_ms) {
                     Ok(n) => count += n,
                     Err(e) => {
+                        complete = false;
                         log::warn!("failed to ingest gemini session {}: {e}", target.display());
                     }
                 }
@@ -181,8 +186,10 @@ pub fn ingest_gemini(
         }
     }
 
-    watermark::record_dirs("gemini", &dirs);
-    watermark::touch(&wm_path);
+    if complete {
+        watermark::record_dirs("gemini", &dirs);
+        watermark::touch(&wm_path);
+    }
     Ok(count)
 }
 
@@ -611,5 +618,101 @@ mod tests {
         assert!(!body.contains("T1T1T1"));
         // Last thinking block should be preserved (truncated to <= 800 chars)
         assert!(body.contains("T2T2T2"));
+    }
+
+    #[test]
+    fn gemini_skipped_session_stays_pending() {
+        const CHILD_ENV: &str = "PICKBRAIN_GEMINI_WATERMARK_TEST";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "gemini::tests::gemini_skipped_session_stays_pending",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("HOME", home.path())
+                .env("PICKBRAIN_DIR", home.path().join(".pickbrain"))
+                .env_remove("EXTRA_GEMINI_DIRS")
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated watermark regression test failed");
+            return;
+        }
+
+        let brain = crate::home_dir().join(".gemini/antigravity/brain");
+        let active_logs = brain.join("active/.system_generated/logs");
+        fs::create_dir_all(&active_logs).unwrap();
+        let active = active_logs.join("transcript.jsonl");
+        fs::write(
+            &active,
+            concat!(
+                r#"{"type":"USER_INPUT","content":"<USER_REQUEST>Original request</USER_REQUEST>","created_at":"2026-04-26T11:00:00Z"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"Original answer","created_at":"2026-04-26T11:00:01Z"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let mut db = DB::new(crate::pickbrain_dir().join("test.db")).unwrap();
+        assert_eq!(ingest_gemini(&mut db, None, true).unwrap(), 1);
+
+        let wm_path = watermark::gemini_path();
+        fs::File::open(&wm_path)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let previous_wm = watermark::mtime_ms(&wm_path);
+        assert!(watermark::is_fresh(&wm_path, 10 * 60 * 1000));
+
+        let mut file = fs::OpenOptions::new().append(true).open(&active).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"USER_INPUT","content":"<USER_REQUEST>Follow-up request</USER_REQUEST>","created_at":"2026-04-26T11:00:02Z"}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"PLANNER_RESPONSE","content":"New active-session answer","created_at":"2026-04-26T11:00:03Z"}}"#
+        )
+        .unwrap();
+
+        let other_logs = brain.join("other/.system_generated/logs");
+        fs::create_dir_all(&other_logs).unwrap();
+        let other = other_logs.join("transcript.jsonl");
+        fs::write(
+            &other,
+            concat!(
+                r#"{"type":"USER_INPUT","content":"<USER_REQUEST>Other session request</USER_REQUEST>","created_at":"2026-04-26T11:00:04Z"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","content":"Other answer","created_at":"2026-04-26T11:00:05Z"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let bodies = |db: &DB| -> Vec<String> {
+            let mut stmt = db.query("SELECT body FROM document").unwrap();
+            stmt.query_map((), |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        assert!(has_work(Some("active")).unwrap());
+        assert_eq!(ingest_gemini(&mut db, Some("active"), true).unwrap(), 1);
+        assert!(!bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert_eq!(watermark::mtime_ms(&wm_path), previous_wm);
+        assert!(has_work(None).unwrap(), "the skipped session must remain pending");
+
+        assert_eq!(ingest_gemini(&mut db, None, true).unwrap(), 3);
+        assert!(bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert!(watermark::mtime_ms(&wm_path) > previous_wm);
+        assert!(!has_work(None).unwrap());
     }
 }

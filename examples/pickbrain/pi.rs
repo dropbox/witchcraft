@@ -406,14 +406,18 @@ pub fn ingest_pi(db: &mut DB, skip_session: Option<&str>, quiet: bool) -> Result
     let wm_path = watermark::pi_path();
     let mut session_count = 0usize;
     let mut seen = HashSet::new();
+    let mut complete = true;
 
     for dir in &dirs {
         let wm_ts = watermark::mtime_for_dir("pi", &dirs, dir, &wm_path);
         for jsonl_path in collect_session_files(&dir.join("sessions")) {
-            if !watermark::file_newer_than(&jsonl_path, wm_ts) {
+            if matches_skip(&jsonl_path, skip_session) {
+                // Keep the shared watermark behind a skipped active session
+                // so its updates are still ingested once the skip expires.
+                complete = false;
                 continue;
             }
-            if matches_skip(&jsonl_path, skip_session) {
+            if !watermark::file_newer_than(&jsonl_path, wm_ts) {
                 continue;
             }
             if !seen.insert(jsonl_path.clone()) {
@@ -424,14 +428,17 @@ pub fn ingest_pi(db: &mut DB, skip_session: Option<&str>, quiet: bool) -> Result
             match ingest_session(db, &jsonl_path, mtime_ms) {
                 Ok(n) => session_count += n,
                 Err(e) => {
+                    complete = false;
                     log::warn!("failed to ingest pi {}: {e}", jsonl_path.display());
                 }
             }
         }
     }
 
-    watermark::touch(&wm_path);
-    watermark::record_dirs("pi", &dirs);
+    if complete {
+        watermark::touch(&wm_path);
+        watermark::record_dirs("pi", &dirs);
+    }
     Ok(session_count)
 }
 
@@ -483,5 +490,93 @@ mod tests {
             session_id_from_filename(&p),
             "019e8d6c-e63a-7e52-8290-f77811e9fdac"
         );
+    }
+
+    #[test]
+    fn pi_skipped_session_stays_pending() {
+        const CHILD_ENV: &str = "PICKBRAIN_PI_WATERMARK_TEST";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "pi::tests::pi_skipped_session_stays_pending",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("HOME", home.path())
+                .env("PICKBRAIN_DIR", home.path().join(".pickbrain"))
+                .env_remove("EXTRA_PI_DIRS")
+                .status()
+                .unwrap();
+            assert!(status.success(), "isolated watermark regression test failed");
+            return;
+        }
+
+        let sessions_dir = crate::home_dir().join(".pi/agent/sessions/proj");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let active_id = "019e8d6c-e63a-7e52-8290-f77811e9fdac";
+        let active = sessions_dir.join(format!("2026-06-03T12-19-44-826Z_{active_id}.jsonl"));
+        fs::write(
+            &active,
+            concat!(
+                r#"{"type":"session","version":3,"id":"019e8d6c-e63a-7e52-8290-f77811e9fdac","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/proj"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Original request"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let mut db = DB::new(crate::pickbrain_dir().join("test.db")).unwrap();
+        assert_eq!(ingest_pi(&mut db, None, true).unwrap(), 1);
+
+        let wm_path = watermark::pi_path();
+        fs::File::open(&wm_path)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let previous_wm = watermark::mtime_ms(&wm_path);
+        assert!(watermark::is_fresh(&wm_path, 10 * 60 * 1000));
+
+        let mut file = fs::OpenOptions::new().append(true).open(&active).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:02.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"New active-session answer"}}]}}}}"#,
+        )
+        .unwrap();
+        let other = sessions_dir.join("2026-06-03T12-20-00-000Z_019e8d6c-e63a-7e52-8290-f77811e9fdad.jsonl");
+        fs::write(
+            &other,
+            concat!(
+                r#"{"type":"session","version":3,"id":"019e8d6c-e63a-7e52-8290-f77811e9fdad","timestamp":"2026-01-01T00:00:03.000Z","cwd":"/tmp/proj"}"#,
+                "\n",
+                r#"{"type":"message","id":"u2","parentId":null,"timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"user","content":[{"type":"text","text":"Other session request"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let bodies = |db: &DB| -> Vec<String> {
+            let mut stmt = db.query("SELECT body FROM document").unwrap();
+            stmt.query_map((), |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        assert!(has_work(Some(active_id)));
+        assert_eq!(ingest_pi(&mut db, Some(active_id), true).unwrap(), 1);
+        assert!(!bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert_eq!(watermark::mtime_ms(&wm_path), previous_wm);
+        assert!(has_work(None), "the skipped session must remain pending");
+
+        assert_eq!(ingest_pi(&mut db, None, true).unwrap(), 2);
+        assert!(bodies(&db).iter().any(|b| b.contains("New active-session answer")));
+        assert!(watermark::mtime_ms(&wm_path) > previous_wm);
+        assert!(!has_work(None));
     }
 }
