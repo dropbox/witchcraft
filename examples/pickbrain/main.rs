@@ -2438,8 +2438,39 @@ pub(crate) fn fetch_session_text_bounded(
             Ok(rows)
         }
 
+        let since_filter = since_ms.map(|ms| {
+            let cutoff_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                - ms / 1000;
+            let cutoff_iso = chrono::DateTime::from_timestamp(cutoff_secs, 0)
+                .unwrap()
+                .to_rfc3339();
+            SqlStatementInternal {
+                statement_type: SqlStatementType::Condition,
+                condition: Some(SqlConditionInternal {
+                    key: "date".to_string(),
+                    operator: SqlOperator::GreaterThanOrEquals,
+                    value: Some(SqlValue::String(cutoff_iso)),
+                }),
+                logic: None,
+                statements: None,
+            }
+        });
+
+        let with_since = |base: SqlStatementInternal| match since_filter.as_ref() {
+            Some(since) => SqlStatementInternal {
+                statement_type: SqlStatementType::Group,
+                condition: None,
+                logic: Some(SqlLogic::And),
+                statements: Some(vec![base, since.clone()]),
+            },
+            None => base,
+        };
+
         // 1. Try as Claude/Codex/Gemini session_id
-        let session_match = SqlStatementInternal {
+        let session_match = with_since(SqlStatementInternal {
             statement_type: SqlStatementType::Condition,
             condition: Some(SqlConditionInternal {
                 key: "$.session_id".to_string(),
@@ -2448,13 +2479,13 @@ pub(crate) fn fetch_session_text_bounded(
             }),
             logic: None,
             statements: None,
-        };
+        });
         let rows = query_filter(db, &session_match, "turn")?;
         if !rows.is_empty() {
             (rows, false)
         } else {
             // 2. Try as Slack thread TS (conv_key LIKE %-<ts>)
-            let thread_match = SqlStatementInternal {
+            let thread_match = with_since(SqlStatementInternal {
                 statement_type: SqlStatementType::Condition,
                 condition: Some(SqlConditionInternal {
                     key: "$.conv_key".to_string(),
@@ -2463,74 +2494,43 @@ pub(crate) fn fetch_session_text_bounded(
                 }),
                 logic: None,
                 statements: None,
-            };
+            });
             let rows = query_filter(db, &thread_match, "date")?;
             if !rows.is_empty() {
                 (rows, true)
             } else {
-            // 3. Try as channel_id/channel_name
-            let channel_match = SqlStatementInternal {
-                statement_type: SqlStatementType::Group,
-                condition: None,
-                logic: Some(SqlLogic::Or),
-                statements: Some(vec![
-                    SqlStatementInternal {
-                        statement_type: SqlStatementType::Condition,
-                        condition: Some(SqlConditionInternal {
-                            key: "$.channel_id".to_string(),
-                            operator: SqlOperator::Equals,
-                            value: Some(SqlValue::String(name.to_string())),
-                        }),
-                        logic: None,
-                        statements: None,
-                    },
-                    SqlStatementInternal {
-                        statement_type: SqlStatementType::Condition,
-                        condition: Some(SqlConditionInternal {
-                            key: "$.channel_name".to_string(),
-                            operator: SqlOperator::Equals,
-                            value: Some(SqlValue::String(name.to_string())),
-                        }),
-                        logic: None,
-                        statements: None,
-                    },
-                ]),
-            };
-            let since_filter = since_ms.map(|ms| {
-                let cutoff_secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs() as i64
-                    - ms / 1000;
-                let cutoff_iso = chrono::DateTime::from_timestamp(cutoff_secs, 0)
-                    .unwrap()
-                    .to_rfc3339();
-                SqlStatementInternal {
-                    statement_type: SqlStatementType::Condition,
-                    condition: Some(SqlConditionInternal {
-                        key: "date".to_string(),
-                        operator: SqlOperator::GreaterThanOrEquals,
-                        value: Some(SqlValue::String(cutoff_iso)),
-                    }),
-                    logic: None,
-                    statements: None,
-                }
-            });
-            let filters: Vec<SqlStatementInternal> =
-                [Some(channel_match), since_filter].into_iter().flatten().collect();
-            let combined = if filters.len() == 1 {
-                filters.into_iter().next().unwrap()
-            } else {
-                SqlStatementInternal {
+                // 3. Try as channel_id/channel_name
+                let channel_match = with_since(SqlStatementInternal {
                     statement_type: SqlStatementType::Group,
                     condition: None,
-                    logic: Some(SqlLogic::And),
-                    statements: Some(filters),
-                }
-            };
-            let rows = query_filter(db, &combined, "turn DESC")?;
-            (rows, true)
-        }}
+                    logic: Some(SqlLogic::Or),
+                    statements: Some(vec![
+                        SqlStatementInternal {
+                            statement_type: SqlStatementType::Condition,
+                            condition: Some(SqlConditionInternal {
+                                key: "$.channel_id".to_string(),
+                                operator: SqlOperator::Equals,
+                                value: Some(SqlValue::String(name.to_string())),
+                            }),
+                            logic: None,
+                            statements: None,
+                        },
+                        SqlStatementInternal {
+                            statement_type: SqlStatementType::Condition,
+                            condition: Some(SqlConditionInternal {
+                                key: "$.channel_name".to_string(),
+                                operator: SqlOperator::Equals,
+                                value: Some(SqlValue::String(name.to_string())),
+                            }),
+                            logic: None,
+                            statements: None,
+                        },
+                    ]),
+                });
+                let rows = query_filter(db, &channel_match, "turn DESC")?;
+                (rows, true)
+            }
+        }
     };
 
     if all_rows.is_empty() {
@@ -3355,5 +3355,190 @@ Compiling...
                 "[Claude] Ran pytest and all 15 tests passed."
             ]
         );
+    }
+
+    #[test]
+    fn test_fetch_session_text_applies_since_to_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = DB::new(dir.path().join("test.db"))?;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let old_iso = chrono::DateTime::from_timestamp(now_secs - 10 * 86400, 0)
+            .unwrap()
+            .to_rfc3339();
+        let recent_iso = chrono::DateTime::from_timestamp(now_secs - 3600, 0)
+            .unwrap()
+            .to_rfc3339();
+
+        let old_body = "[claude:repo] Session sess-since\n[User] Old turn\n[Claude] Old reply";
+        let recent_body = "[claude:repo] Session sess-since\n[User] Recent turn\n[Claude] Recent reply";
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(101),
+            iso8601_timestamp::Timestamp::parse(&old_iso),
+            &serde_json::json!({"source": "claude", "session_id": "sess-since", "turn": 0}).to_string(),
+            old_body,
+            Some(vec![old_body.chars().count()]),
+        )?;
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(102),
+            iso8601_timestamp::Timestamp::parse(&recent_iso),
+            &serde_json::json!({"source": "claude", "session_id": "sess-since", "turn": 1}).to_string(),
+            recent_body,
+            Some(vec![recent_body.chars().count()]),
+        )?;
+
+        let unfiltered = fetch_session_text(&db, "sess-since", None, None, false)?;
+        assert!(unfiltered.contains("Old turn"));
+        assert!(unfiltered.contains("Recent turn"));
+
+        let filtered = fetch_session_text(&db, "sess-since", None, parse_since("24h"), false)?;
+        assert!(!filtered.contains("Old turn"), "old turn should be excluded: {filtered}");
+        assert!(filtered.contains("Recent turn"), "recent turn should be included: {filtered}");
+
+        let mcp_res = mcp::tools::handle_db_only_tool_call(
+            "read_session",
+            Some(serde_json::json!({"session_id": "sess-since", "since": "24h"})),
+            &db,
+        )
+        .expect("MCP read_session should succeed");
+        let mcp_text = mcp_res["content"][0]["text"].as_str().unwrap();
+        assert!(!mcp_text.contains("Old turn"), "MCP read_session should exclude old turn: {mcp_text}");
+        assert!(mcp_text.contains("Recent turn"), "MCP read_session should include recent turn: {mcp_text}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_fetch_session_text_applies_since_to_slack_thread() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = DB::new(dir.path().join("test.db"))?;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let old_iso = chrono::DateTime::from_timestamp(now_secs - 10 * 86400, 0)
+            .unwrap()
+            .to_rfc3339();
+        let recent_iso = chrono::DateTime::from_timestamp(now_secs - 3600, 0)
+            .unwrap()
+            .to_rfc3339();
+
+        let old_body = "[slack:eng] Thread\nAlice: Old thread message";
+        let recent_body = "[slack:eng] Thread\nBob: Recent thread message";
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(201),
+            iso8601_timestamp::Timestamp::parse(&old_iso),
+            &serde_json::json!({
+                "source": "slack",
+                "session_id": "C123",
+                "channel_id": "C123",
+                "channel_name": "eng",
+                "conv_key": "thr:C123-1700000000.000100",
+                "turn": 0
+            })
+            .to_string(),
+            old_body,
+            Some(vec![old_body.chars().count()]),
+        )?;
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(202),
+            iso8601_timestamp::Timestamp::parse(&recent_iso),
+            &serde_json::json!({
+                "source": "slack",
+                "session_id": "C123",
+                "channel_id": "C123",
+                "channel_name": "eng",
+                "conv_key": "thr:C123-1700000000.000100",
+                "turn": 1
+            })
+            .to_string(),
+            recent_body,
+            Some(vec![recent_body.chars().count()]),
+        )?;
+
+        let unfiltered = fetch_session_text(&db, "thr:1700000000.000100", None, None, false)?;
+        assert!(unfiltered.contains("Old thread message"));
+        assert!(unfiltered.contains("Recent thread message"));
+
+        let filtered =
+            fetch_session_text(&db, "thr:1700000000.000100", None, parse_since("24h"), false)?;
+        assert!(
+            !filtered.contains("Old thread message"),
+            "old thread message should be excluded: {filtered}"
+        );
+        assert!(
+            filtered.contains("Recent thread message"),
+            "recent thread message should be included: {filtered}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_fetch_session_text_applies_since_to_channel_by_id_and_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = DB::new(dir.path().join("test.db"))?;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        let old_iso = chrono::DateTime::from_timestamp(now_secs - 10 * 86400, 0)
+            .unwrap()
+            .to_rfc3339();
+        let recent_iso = chrono::DateTime::from_timestamp(now_secs - 3600, 0)
+            .unwrap()
+            .to_rfc3339();
+
+        let old_body = "[slack:eng] Channel\nAlice: Old channel message";
+        let recent_body = "[slack:eng] Channel\nBob: Recent channel message";
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(301),
+            iso8601_timestamp::Timestamp::parse(&old_iso),
+            &serde_json::json!({
+                "source": "slack",
+                "session_id": "C999",
+                "channel_id": "C999",
+                "channel_name": "eng",
+                "conv_key": "sess:C999-1",
+                "turn": 0
+            })
+            .to_string(),
+            old_body,
+            Some(vec![old_body.chars().count()]),
+        )?;
+        db.add_doc(
+            None,
+            &uuid::Uuid::from_u128(302),
+            iso8601_timestamp::Timestamp::parse(&recent_iso),
+            &serde_json::json!({
+                "source": "slack",
+                "session_id": "C999",
+                "channel_id": "C999",
+                "channel_name": "eng",
+                "conv_key": "sess:C999-2",
+                "turn": 1
+            })
+            .to_string(),
+            recent_body,
+            Some(vec![recent_body.chars().count()]),
+        )?;
+
+        // Lookup by channel_id (matches branch 1 via $.session_id)
+        let by_id = fetch_session_text(&db, "C999", None, parse_since("24h"), false)?;
+        assert!(!by_id.contains("Old channel message"), "old message should be excluded by id: {by_id}");
+        assert!(by_id.contains("Recent channel message"), "recent message should be included by id: {by_id}");
+
+        // Lookup by #channel_name (matches branch 3 via $.channel_name)
+        let by_name = fetch_session_text(&db, "#eng", None, parse_since("24h"), false)?;
+        assert!(!by_name.contains("Old channel message"), "old message should be excluded by name: {by_name}");
+        assert!(by_name.contains("Recent channel message"), "recent message should be included by name: {by_name}");
+
+        // Without since, both messages are returned
+        let all_by_name = fetch_session_text(&db, "#eng", None, None, false)?;
+        assert!(all_by_name.contains("Old channel message"));
+        assert!(all_by_name.contains("Recent channel message"));
+        Ok(())
     }
 }
